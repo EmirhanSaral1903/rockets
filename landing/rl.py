@@ -5,7 +5,7 @@ dikey ivmeyi seçer. Eğim/gimbal/gaz kolu dönüşümü diğer yöntemlerle ayn
 LandingController tarafından yapılır — böylece karşılaştırma adil olur.
 
 Eğitim:  python train_rl.py --steps 1500000
-Model :  models/ppo_landing.zip
+Model :  models/best_model.zip (eğitim sırasındaki en iyi model)
 """
 
 import math
@@ -60,9 +60,11 @@ class LandingEnv(gym.Env):
         self.rng = random.Random(seed)
 
     def _potential(self, s: RocketState) -> float:
-        # Şekillendirme (reward shaping): platforma yakın ve yavaş olmak iyidir
-        return -(math.hypot(s.x, s.y) / 100.0 + math.hypot(s.vx, s.vy) / 20.0
-                 + abs(s.theta) * 2.0)
+        # Şekillendirme (reward shaping): platforma yakın ve yavaş olmak iyidir.
+        # Yatay mesafeye yüksek ağırlık: ilk denemede ajan yavaşlamayı öğrendi
+        # ama platforma gitmek yerine yakıtı bitene kadar havada asılı kaldı.
+        return -(abs(s.x) / 20.0 + max(s.y, 0.0) / 100.0 + abs(s.vx) / 5.0
+                 + abs(s.vy) / 20.0 + abs(s.theta) * 2.0)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -91,7 +93,7 @@ class LandingEnv(gym.Env):
                 break
         s = self.s
         phi = self._potential(s)
-        reward = 10.0 * (phi - self.phi) - 0.01 * (fuel0 - s.fuel) / 10.0
+        reward = 10.0 * (phi - self.phi) - 0.1 * (fuel0 - s.fuel) / 10.0
         self.phi = phi
         terminated = truncated = False
         info = {}
@@ -109,7 +111,7 @@ class LandingEnv(gym.Env):
         elif s.fuel <= 0 or abs(s.x) > 600 or s.y > 3000:
             terminated = True
             info["is_success"] = False
-            reward -= 100.0
+            reward -= 150.0
         elif self.t > 100.0:
             truncated = True
             info["is_success"] = False
@@ -119,7 +121,7 @@ class LandingEnv(gym.Env):
 class RLGuidance:
     """Eğitilmiş modeli simülasyonda güdüm olarak kullanır."""
 
-    def __init__(self, p: RocketParams, model_path: str = "models/ppo_landing.zip"):
+    def __init__(self, p: RocketParams, model_path: str = "models/best_model.zip"):
         from stable_baselines3 import PPO
         self.p = p
         self.model = PPO.load(model_path, device="cpu")
