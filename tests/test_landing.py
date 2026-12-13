@@ -1,0 +1,117 @@
+"""Temel doğruluk testleri: fizik, kestirim, güdüm.
+
+    python -m pytest -q
+"""
+
+import math
+import random
+
+import numpy as np
+import pytest
+
+from landing.controller import LandingController
+from landing.rocket import G0, RocketParams, RocketState, mass, step
+from landing.simulation import Wind, simulate
+
+P = RocketParams()
+
+
+def default_init():
+    return RocketState(x=120, y=1200, vx=-5, vy=-120, fuel=P.fuel_mass)
+
+
+# --- Fizik -------------------------------------------------------------------
+
+def test_free_fall_without_fuel():
+    """Yakıt yokken itki yok: yüksek irtifada, sıfır hızdan g ile düşmeli."""
+    s = RocketState(x=0, y=50_000, vx=0, vy=0, fuel=0.0)
+    for _ in range(100):
+        s = step(s, 1.0, 0.0, 0.0, 0.01, P)
+    assert s.vy == pytest.approx(-G0 * 1.0, rel=0.01)
+    assert s.vx == pytest.approx(0.0, abs=1e-9)
+
+
+def test_hover_thrust_keeps_altitude():
+    """İtki = ağırlık ise dikey hız ~0 kalmalı (kütle azalması küçük etki)."""
+    s = RocketState(x=0, y=500, vx=0, vy=0, fuel=P.fuel_mass)
+    throttle = mass(s, P) * G0 / P.max_thrust
+    for _ in range(50):
+        s = step(s, throttle, 0.0, 0.0, 0.01, P)
+    assert abs(s.vy) < 0.05
+
+
+def test_fuel_consumption_matches_rocket_equation():
+    s = RocketState(x=0, y=500, vx=0, vy=0, fuel=P.fuel_mass)
+    s2 = step(s, 1.0, 0.0, 0.0, 1.0, P)
+    expected = P.max_thrust / (P.isp * G0)
+    assert s.fuel - s2.fuel == pytest.approx(expected, rel=1e-6)
+
+
+def test_positive_gimbal_rotates_negative():
+    """Pozitif gimbal açısı (nozul +x'e) roketi negatif θ yönünde döndürür."""
+    s = RocketState(x=0, y=500, vx=0, vy=0, fuel=P.fuel_mass, gimbal=0.05)
+    s2 = step(s, 0.5, 0.05, 0.0, 0.01, P)
+    assert s2.omega < 0
+
+
+def test_wind_pushes_rocket_downstream():
+    s = RocketState(x=0, y=100, vx=0, vy=0, fuel=P.fuel_mass)
+    throttle = mass(s, P) * G0 / P.max_thrust
+    for _ in range(100):
+        s = step(s, throttle, 0.0, 10.0, 0.01, P)
+    assert s.vx > 0
+
+
+# --- Kestirim ----------------------------------------------------------------
+
+def _rms(log, key):
+    return float(np.sqrt(np.mean((log[key + "_est"] - log[key]) ** 2)))
+
+
+def test_kalman_beats_raw_sensors():
+    raw = simulate(default_init(), P, wind=Wind(rng=random.Random(0)), estimator="raw")
+    kf = simulate(default_init(), P, wind=Wind(rng=random.Random(0)), estimator="kalman")
+    for key in ("x", "y", "theta"):
+        assert _rms(kf.log, key) < 0.5 * _rms(raw.log, key)
+
+
+# --- Güdüm -------------------------------------------------------------------
+
+def test_pid_lands_default_scenario():
+    r = simulate(default_init(), P, wind=Wind(rng=random.Random(0)))
+    assert r.success, r.reasons
+
+
+def test_pid_monte_carlo_success_rate():
+    from landing.montecarlo import run
+    res = run("pid", lambda p: LandingController(p), n=15, estimator="perfect", noise=0)
+    assert res.success >= 11
+
+
+def test_gfold_plan_respects_constraints():
+    from landing.gfold import GFoldPlanner
+    pl = GFoldPlanner(P, target_alt=100.0, v_target=5.0, max_tilt_deg=12.0)
+    m0 = P.dry_mass + P.fuel_mass
+    best = pl.best_tf((120, 1200), (-5, -120), m0)
+    assert best is not None
+    tf, (t, r, v, u, m_final) = best
+    np.testing.assert_allclose(r[:, -1], [0.0, 100.0], atol=1e-3)
+    np.testing.assert_allclose(v[:, -1], [0.0, -5.0], atol=1e-3)
+    assert m_final > P.dry_mass
+    tilt = np.degrees(np.arctan2(np.abs(u[0]), u[1]))
+    assert tilt.max() <= 12.0 + 0.1
+    assert np.all(r[1] >= 100.0 - 1e-3)
+
+
+def test_gfold_lands_default_scenario():
+    from landing.gfold import GFoldGuidance
+    ctrl = LandingController(P, guidance=GFoldGuidance(P))
+    r = simulate(default_init(), P, controller=ctrl, wind=Wind(rng=random.Random(0)))
+    assert r.success, r.reasons
+
+
+def test_rl_env_api():
+    pytest.importorskip("stable_baselines3")
+    from stable_baselines3.common.env_checker import check_env
+    from landing.rl import LandingEnv
+    check_env(LandingEnv(seed=0))

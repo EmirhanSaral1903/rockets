@@ -1,0 +1,193 @@
+# Roket İticisinin Dikey İnişi için Güdüm, Kestirim ve Kontrol Yöntemlerinin Karşılaştırılması
+
+*Teknik rapor — simülasyon çalışması*
+
+## Özet
+
+Bu çalışmada, yeniden kullanılabilir bir roket iticisinin rüzgâr ve gürültülü
+sensörler altında iniş platformuna dikey olarak inmesi problemi 2D ve 3D (6
+serbestlik dereceli) simülasyonlarla incelenmiştir. Üç güdüm yaklaşımı —
+kademeli PID, G-FOLD tipi konveks optimizasyon ve pekiştirmeli öğrenme (PPO) —
+aynı tutum kontrolcüsü ve aynı rastgele senaryolar üzerinde karşılaştırılmıştır.
+Durum kestirimi için IMU, GNSS ve radar altimetre verisini birleştiren bir Kalman
+filtresi kullanılmıştır. Yakıt-optimal G-FOLD güdümü 2D'de %99, 3D'de %98
+başarıya ulaşırken PID %82–88 aralığında kalmıştır. Sıfırdan eğitilen PPO ajanı
+%11'de kalmış, G-FOLD'u taklit ederek başlatılan ajan ise %92'ye
+ulaşmıştır.
+
+## 1. Problem
+
+Roket, 800–1800 m irtifada, platformdan 200 m'ye kadar yatay uzaklıkta ve
+80–160 m/s düşüş hızıyla başlar. Ortalama 10 m/s'ye kadar rüzgâr ve buna eklenen
+rastgele esinti (Ornstein–Uhlenbeck süreci) vardır. İniş başarılı sayılır, eğer:
+
+| Ölçüt | Sınır |
+|---|---|
+| Dikey temas hızı | < 3 m/s |
+| Yatay temas hızı | < 2 m/s |
+| Eğim açısı | < 5° |
+| Platform merkezine uzaklık | < 10 m |
+| Yakıt | bitmemiş olmalı |
+
+Araç parametreleri Falcon 9 birinci kademesinin ölçeklenmiş bir versiyonudur:
+20 t kuru kütle, 6 t yakıt, 845 kN tek motor, %20 minimum gaz, ±8° gimbal.
+Minimum gaz sınırı nedeniyle araç yere yakın havada asılı kalamaz (itki/ağırlık
+oranı en düşük gazda bile ~0.75'tir); bu, problemi gerçekçi biçimde zorlaştırır.
+
+## 2. Model
+
+**Fizik (2D).** Konum, hız, eğim açısı, açısal hız ve yakıt kütlesi. Motor
+itkisi gimbal açısıyla yönlendirilir; gimbal birinci dereceden gecikmeli bir
+aktüatördür. Sürükleme gövde eksenlerinde ayrı ayrı hesaplanır (eksenel ve yanal
+katsayılar); yanal kuvvet basınç merkezinde tork oluşturur. Hava yoğunluğu
+irtifayla üstel azalır.
+
+**Fizik (3D).** Tutum birim kuaterniyonla tutulur; dönme dinamiği Euler
+denklemiyle (`I·ω̇ = τ − ω × Iω`) hesaplanır. Motor iki eksende yönlendirilir.
+Motor itkisi aracın kendi ekseni etrafındaki dönüşü (roll) kontrol edemediği
+için soğuk gaz iticileri (RCS) eklenmiştir.
+
+**Sensörler.** IMU (100 Hz ivmeölçer ve jiroskop, sabit sapmalı), GNSS (10 Hz
+konum ve hız), radar altimetre (20 Hz, 300 m altında), tutum referansı (10 Hz).
+
+## 3. Yöntemler
+
+Kontrol yapısı iki katmanlıdır: **güdüm** istenen ivme vektörünü üretir;
+**tahsis ve tutum** katmanı bunu eğim referansına, gaz koluna ve gimbal açısına
+çevirir. Tüm güdüm yöntemleri aynı tahsis ve tutum katmanını kullanır.
+
+**3.1 PID güdüm.** Yükseklikten bir dikey hız profili (`v = −√(2·a·h)`) ve
+yatay konumdan bir yatay hız referansı üretilir. Profilin gerektirdiği frenleme
+ivmesi ileri besleme (feedforward) olarak eklenir; PI kontrolcü yalnızca hatayı
+düzeltir. Son 20 m sabit 1.5 m/s ile alçalınır.
+
+**3.2 Kalman filtresi.** Her yatay/dikey eksen için `[konum, hız, ivmeölçer
+sapması]`, tutum için `[açı, jiroskop sapması]` durumları kestirilir. Tahmin
+adımı IMU verisiyle 100 Hz'de, düzeltme adımları gelen her ölçümle yapılır.
+
+**3.3 Aerodinamik-farkında tahsis.** Hızlı düşen bir roket eğildiğinde gövdeye
+çarpan hava, itkinin yanal bileşenine ters kuvvet uygular. Tahsis katmanı her
+aday eğim açısı için itki ve sürükleme toplamını hesaplar, istenen ivmeye en
+yakın olanı seçer.
+
+**3.4 G-FOLD (yakıt-optimal güdüm).** Açıkmeşe ve Ploen'in (2007) kayıpsız
+konveksleştirme yöntemi uygulanmıştır. Minimum itki sınırı konveks değildir; bir
+gevşetme değişkeni ve `z = ln(m)` dönüşümüyle problem bir ikinci derece koni
+programına (SOCP) çevrilir. Kısıtlar: dinamik, itki sınırları, eğim konisi,
+süzülme eğimi, son konum ve hız. Uçuş süresi taranarak en az yakıt harcayan
+çözüm seçilir. CVXPY'nin parametrik derlemesi (DPP) ile tek çözüm ~8 ms sürer;
+plan her saniye güncel durumdan yeniden çözülür. Plan, platformun 100 m üstünde
+sona erer; son kısım terminal PID ile tamamlanır.
+
+**3.5 Pekiştirmeli öğrenme.** Ajan yalnızca güdüm katmanını öğrenir: her
+0.1 s'de istenen ivme vektörünü seçer. Ödül; platforma yaklaşma ve yavaşlama için
+potansiyel tabanlı şekillendirme, yakıt cezası, başarı ödülü ve temas hatası
+cezasından oluşur. İki yaklaşım denenmiştir: (a) sıfırdan PPO, (b) önce G-FOLD
+uzmanının 400 inişinden taklit öğrenmesi (behavior cloning), sonra PPO ile ince
+ayar.
+
+## 4. Sonuçlar
+
+**2D** (100 senaryo, Kalman filtresi, tipik sensör gürültüsü):
+
+| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|
+| PID | %87 | 3.60 m | 3846 kg |
+| PID, 3× sensör gürültüsü | %87 | 3.59 m | 3843 kg |
+| PID, Kalman yerine ham sensör | %88 | 3.63 m | 3854 kg |
+| PID + aerodinamik-farkında tahsis | %87 | 3.67 m | 3883 kg |
+| **G-FOLD** | **%99** | **1.29 m** | 4065 kg |
+| G-FOLD + aerodinamik-farkında tahsis | %96 | 1.79 m | 4038 kg |
+| RL: sıfırdan PPO (2M adım) | %11 | 26.9 m | 4879 kg |
+
+**Pekiştirmeli öğrenme** (eğitim ortamında, gerçek durum bilgisiyle, 40–50 senaryo):
+
+| Ajan | Başarı |
+|---|---|
+| Sıfırdan PPO | %0–12 |
+| G-FOLD taklidi (BC), PPO yok | %92 |
+| Taklit + PPO ince ayarı (ilk 250k adım) | %22–90 (dalgalı) |
+| Taklit + PPO ince ayarı (en iyi model) | %92.5 |
+
+**3D** (50 senaryo, 6 serbestlik derecesi, gerçek durum bilgisi):
+
+| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|
+| PID 3D | %82 | 4.45 m | 3955 kg |
+| **G-FOLD 3D** | **%98** | **2.40 m** | 4320 kg |
+
+Not: Sıfırdan PPO satırı, eylem aralığı genişletilmeden önceki eğitime aittir.
+Taklit tabanlı ajanların 100 senaryoluk Kalman'lı karşılaştırması için
+`python compare.py` çalıştırılabilir.
+
+![Karşılaştırma](karsilastirma.png)
+
+## 5. Mühendislik dersleri
+
+Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunları ve
+çözümlerini anlatır.
+
+1. **Geri besleme tek başına yetmez.** İlk PID sürümünde roket yere 7 m/s ile
+   çarptı. Hız referansı sürekli değiştiği için, yalnızca hataya tepki veren bir
+   kontrolcü hep geride kalır. Profilin gerektirdiği ivmenin ileri besleme
+   olarak eklenmesi temas hızını 1.5 m/s'ye düşürdü.
+
+2. **İç döngü dış döngüden hızlı olmalı.** Düşük gazda (%26) gimbal torku
+   küçüldüğü için tutum döngüsü yavaşladı ve yatay hız döngüsü onu "geçti";
+   roket platform üstünde salınmaya başladı. Kazanç taraması, asıl suçlunun
+   yatay döngüdeki fazla integral kazancı olduğunu gösterdi.
+
+3. **Gecikme de bir hatadır.** Ham sensörle yükseklik hatası yüksek hızda
+   10 m'ye çıktı: GNSS 0.1 s'de bir gelir ve bu sürede roket 12 m düşer. Kalman
+   filtresi IMU'yu entegre ederek bu gecikmeyi kapatır ve kestirimi ~8 kat
+   iyileştirir. Yine de bu senaryoda başarı oranı değişmedi: PID kazançları zaten
+   düşük olduğu için gürültüye dayanıklıydı. Daha iyi kestirim, her zaman daha
+   iyi sonuç anlamına gelmez; darboğazın nerede olduğuna bakmak gerekir.
+
+4. **Optimal plan, uygulanabilir plan değildir.** G-FOLD'un ilk sürümü %65'te
+   kaldı. Plan platformun kendisini hedeflediği için en sert frenleme yere en
+   yakın anda yapılıyordu; tam orada ise güvenlik nedeniyle eğim sınırı
+   daralıyordu. Planın 100 m yukarıda bitirilmesi, takipçi integralinin terminal
+   faza aktarılması ve eğim sınırının yalnızca son 15 m'de daraltılması başarıyı
+   %98–99'a çıkardı. Son değişiklik PID'i etkilemedi: darboğaz yöntemden yönteme
+   farklıydı.
+
+5. **Pekiştirmeli öğrenme ödül fonksiyonunu "hackler".** İlk ajan havada asılı
+   kalıp yakıtı bitirmeyi öğrendi: yavaş olmak ödüllendiriliyor, yakıt pahalı
+   değildi. Ödül düzeltildikten sonra inmeyi öğrendi ama platforma yönelmeyi
+   öğrenemedi (%11). Uzman taklidiyle başlatmak, aynı ağ mimarisiyle %92'ye
+   ulaştı. Ardından yapılan PPO ince ayarı ise başarıyı önce düşürdü: rastgele
+   keşif ve değer tahminindeki hatalar öğrenilen davranışı bozdu. Pratik sonuç:
+   güçlü bir klasik çözüm varken RL'nin en verimli kullanımı onu taklit edip
+   iyileştirmektir.
+
+## 6. Sınırlamalar
+
+- Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
+- 3D modelde kestirim yapılmamış, gerçek durum kullanılmıştır.
+- Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
+- RL ajanı yalnızca güdümü öğrenir; tutum kontrolü klasiktir.
+
+## 7. Sonraki adımlar
+
+- Rüzgârı Kalman filtresi durumuna ekleyip G-FOLD planına beslemek.
+- 3D modelde Kalman filtresi (çarpımsal / hata-durumlu EKF ile kuaterniyon kestirimi).
+- Tutum kontrolcüsünü ESP32 + IMU ile gerçek bir model rokete taşımak.
+
+## Kaynaklar
+
+1. B. Açıkmeşe, S. R. Ploen, "Convex Programming Approach to Powered Descent
+   Guidance for Mars Landing", *Journal of Guidance, Control, and Dynamics*,
+   30(5), 2007.
+2. L. Blackmore, B. Açıkmeşe, D. P. Scharf, "Minimum-Landing-Error Powered-Descent
+   Guidance for Mars Landing Using Convex Optimization", *JGCD*, 33(4), 2010.
+3. R. E. Kalman, "A New Approach to Linear Filtering and Prediction Problems",
+   *Journal of Basic Engineering*, 82(1), 1960.
+4. J. Schulman ve ark., "Proximal Policy Optimization Algorithms",
+   arXiv:1707.06347, 2017.
+5. S. Diamond, S. Boyd, "CVXPY: A Python-Embedded Modeling Language for Convex
+   Optimization", *JMLR*, 17(83), 2016.
+6. A. Raffin ve ark., "Stable-Baselines3: Reliable Reinforcement Learning
+   Implementations", *JMLR*, 22(268), 2021.
+
+Kod: `README.md` dosyasındaki talimatlarla tüm sonuçlar yeniden üretilebilir.

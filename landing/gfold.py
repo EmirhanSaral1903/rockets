@@ -28,15 +28,17 @@ from .rocket import G0, RocketParams, RocketState, mass
 class GFoldPlanner:
     def __init__(self, p: RocketParams, n: int = 40, thrust_margin: float = 0.8,
                  max_tilt_deg: float = 15.0, glide_slope_deg: float = 10.0,
-                 target_alt: float = 25.0, v_target: float = 2.0):
-        self.p, self.n = p, n
+                 target_alt: float = 25.0, v_target: float = 2.0, dim: int = 2):
+        """dim=2: (x, y) düzlemi; dim=3: (x, y, z), son eksen her zaman dikey."""
+        self.p, self.n, self.dim = p, n, dim
+        D, up = dim, dim - 1
         self.alpha = 1.0 / (p.isp * G0)
         self.t1 = p.min_throttle * p.max_thrust
         self.t2 = thrust_margin * p.max_thrust   # pay bırak: rüzgâr/sürükleme için
         N = n
         # Parametreler (DPP: problem bir kez derlenir, sonra hızlı çözülür)
-        self.r0 = cp.Parameter(2)
-        self.v0 = cp.Parameter(2)
+        self.r0 = cp.Parameter(D)
+        self.v0 = cp.Parameter(D)
         self.z_init = cp.Parameter()
         self.dt = cp.Parameter(nonneg=True)
         self.dt2 = cp.Parameter(nonneg=True)      # dt^2 / 12
@@ -47,17 +49,19 @@ class GFoldPlanner:
         self.z_lo = cp.Parameter(N + 1)
         self.z_hi = cp.Parameter(N + 1)
 
-        r = cp.Variable((2, N + 1))
-        v = cp.Variable((2, N + 1))
-        u = cp.Variable((2, N + 1))   # itki / kütle (m/s^2)
+        r = cp.Variable((D, N + 1))
+        v = cp.Variable((D, N + 1))
+        u = cp.Variable((D, N + 1))   # itki / kütle (m/s^2)
         z = cp.Variable(N + 1)        # ln(kütle)
         s = cp.Variable(N + 1)        # gevşetme: ||u|| <= s
-        g = np.array([0.0, -G0])
+        g = np.zeros(D); g[up] = -G0
+        r_target = np.zeros(D); r_target[up] = target_alt
+        v_target_vec = np.zeros(D); v_target_vec[up] = -v_target
 
         cons = [r[:, 0] == self.r0, v[:, 0] == self.v0, z[0] == self.z_init,
                 # Hedef: platformun target_alt metre üstü, yavaş alçalma
-                r[:, N] == np.array([0.0, target_alt]),
-                v[:, N] == np.array([0.0, -v_target]),
+                r[:, N] == r_target,
+                v[:, N] == v_target_vec,
                 z[N] >= math.log(p.dry_mass)]
         for k in range(N):
             cons += [
@@ -75,9 +79,10 @@ class GFoldPlanner:
             s <= cp.multiply(self.mu2, 1 - dz),
             z >= self.z_lo, z <= self.z_hi,
             # Gövde dikeyden en fazla max_tilt kadar yatabilir
-            u[1, :] >= math.cos(math.radians(max_tilt_deg)) * s,
+            u[up, :] >= math.cos(math.radians(max_tilt_deg)) * s,
             # Süzülme eğimi: yere çok yakından yatay yaklaşmayı engeller
-            r[1, :] - target_alt >= math.tan(math.radians(glide_slope_deg)) * cp.abs(r[0, :]),
+            r[up, :] - target_alt >= math.tan(math.radians(glide_slope_deg))
+            * cp.norm(r[:up, :], axis=0),
         ]
         self.vars = (r, v, u, z, s)
         self.prob = cp.Problem(cp.Maximize(z[N]), cons)

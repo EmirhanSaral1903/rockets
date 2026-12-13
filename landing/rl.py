@@ -21,8 +21,8 @@ from .simulation import LIMITS, Wind, evaluate
 
 ACTION_DT = 0.1       # s, ajan bu aralıkla karar verir
 SIM_DT = 0.01
-AX_SCALE = 5.0        # m/s^2
-AZ_SCALE = 15.0       # m/s^2 (G0 etrafında)
+AX_SCALE = 6.0        # m/s^2
+AZ_SCALE = 20.0       # m/s^2 (G0 etrafında) — G-FOLD komutlarını kapsar
 
 
 def observe(s: RocketState, p: RocketParams) -> np.ndarray:
@@ -37,6 +37,12 @@ def action_to_cmd(a) -> GuidanceCmd:
     a = np.clip(a, -1.0, 1.0)
     return GuidanceCmd(ax=AX_SCALE * float(a[0]),
                        az=max(G0 + AZ_SCALE * float(a[1]), 0.0))
+
+
+def cmd_to_action(cmd: GuidanceCmd) -> np.ndarray:
+    """action_to_cmd'nin tersi (uzman gösterimlerini kaydetmek için)."""
+    return np.clip(np.array([cmd.ax / AX_SCALE, (cmd.az - G0) / AZ_SCALE],
+                            dtype=np.float32), -1.0, 1.0)
 
 
 class _HeldGuidance:
@@ -135,3 +141,63 @@ class RLGuidance:
             self.cmd = action_to_cmd(a)
             self.t_since = 0.0
         return self.cmd
+
+
+# --- Taklit öğrenmesi (behavior cloning) ------------------------------------
+
+def collect_expert(n_episodes: int, seed: int = 0, gamma: float = 0.995):
+    """G-FOLD uzmanını ortamda 10 Hz ile uçurur, (gözlem, eylem, getiri) kaydeder."""
+    from .gfold import GFoldGuidance
+    env = LandingEnv(seed=seed)
+    obs, acts, rets = [], [], []
+    n_success = 0
+    for _ in range(n_episodes):
+        o, _ = env.reset()
+        expert = GFoldGuidance(env.p)
+        rews, done, info = [], False, {}
+        while not done:
+            a = cmd_to_action(expert.update(env.s, ACTION_DT))
+            obs.append(o)
+            acts.append(a)
+            o, r, te, tr, info = env.step(a)
+            rews.append(r)
+            done = te or tr
+        g, ep_ret = 0.0, []
+        for r in reversed(rews):
+            g = r + gamma * g
+            ep_ret.append(g)
+        rets.extend(reversed(ep_ret))
+        n_success += bool(info.get("is_success"))
+    return (np.array(obs, dtype=np.float32), np.array(acts, dtype=np.float32),
+            np.array(rets, dtype=np.float32), n_success / n_episodes)
+
+
+def pretrain_policy(model, obs, acts, rets, epochs: int = 40, batch: int = 512,
+                    lr: float = 1e-3, log_std: float = -1.5):
+    """PPO politikasını uzman eylemlerini taklit edecek, değer ağını da uzman
+    getirilerini tahmin edecek şekilde gözetimli olarak eğitir. Değer ağının
+    önceden eğitilmesi önemli: yoksa PPO ince ayarının ilk adımlarında
+    rastgele değer tahminleri öğrenilen politikayı bozar."""
+    import torch
+    pol = model.policy
+    opt = torch.optim.Adam(pol.parameters(), lr=lr)
+    o = torch.as_tensor(obs)
+    a = torch.as_tensor(acts)
+    r = torch.as_tensor(rets)
+    n = len(o)
+    for ep in range(epochs):
+        perm = torch.randperm(n)
+        tot = 0.0
+        for i in range(0, n, batch):
+            idx = perm[i:i + batch]
+            mean = pol.get_distribution(o[idx]).distribution.mean
+            v = pol.predict_values(o[idx]).squeeze(-1)
+            loss = ((mean - a[idx]) ** 2).mean() + 0.5 * (((v - r[idx]) / 50.0) ** 2).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot += loss.item() * len(idx)
+        if ep % 10 == 0 or ep == epochs - 1:
+            print(f"  BC epoch {ep:3d}  kayıp={tot / n:.4f}", flush=True)
+    with torch.no_grad():
+        pol.log_std.fill_(log_std)   # keşif gürültüsünü küçült: öğrenileni bozmasın

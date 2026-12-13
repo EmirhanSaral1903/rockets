@@ -37,12 +37,28 @@ def methods():
          lambda p: LandingController(p, guidance=GFoldGuidance(p), aero_aware=True),
          "kalman", 1.0),
     ]
-    if os.path.exists("models/best_model.zip"):
-        from landing.rl import RLGuidance
-        m.append(("RL (PPO) / Kalman",
-                  lambda p: LandingController(p, guidance=RLGuidance(p, "models/best_model.zip")),
-                  "kalman", 1.0))
+    from landing.rl import RLGuidance
+    for label, path in (("RL: G-FOLD taklidi (BC) / Kalman", "models/bc_only.zip"),
+                        ("RL: taklit + PPO / Kalman", "models/best_model.zip")):
+        if os.path.exists(path):
+            m.append((label, lambda p, path=path: LandingController(
+                p, guidance=RLGuidance(p, path)), "kalman", 1.0))
     return m
+
+
+def compare_3d(n):
+    from landing3d.control3d import GFoldGuidance3D, LandingController3D
+    from landing3d.sim3d import monte_carlo3d
+    rows = []
+    for name, mk in (("PID 3D", lambda p: LandingController3D(p)),
+                     ("G-FOLD 3D", lambda p: LandingController3D(
+                         p, guidance=GFoldGuidance3D(p)))):
+        r = monte_carlo3d(name, mk, n=n)
+        print(f"{name:<34} {r['success']:>3}/{r['n']:<3} %{r['rate']:5.1f}  "
+              f"{r['median_miss']:6.2f} m  {r['median_fuel']:6.0f} kg  {r['wall']:6.1f} s",
+              flush=True)
+        rows.append(r)
+    return rows
 
 
 def chart(results, path):
@@ -74,6 +90,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=100)
+    ap.add_argument("--n3d", type=int, default=50, help="3D senaryo sayısı (0 = atla)")
     args = ap.parse_args()
 
     print(HEADER)
@@ -84,12 +101,22 @@ def main():
         print(r.row(), flush=True)
 
     with open("karsilastirma.md", "w", encoding="utf-8") as f:
-        f.write(f"# Yöntem karşılaştırması ({args.n} rastgele senaryo)\n\n")
+        f.write(f"## 2D ({args.n} rastgele senaryo)\n\n")
         f.write("| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt | Hesaplama |\n")
         f.write("|---|---|---|---|---|\n")
         for r in results:
             f.write(f"| {r.name} | {r.success}/{r.n} (%{r.rate:.0f}) | "
                     f"{r.median_miss:.2f} m | {r.median_fuel:.0f} kg | {r.wall:.0f} s |\n")
+    rows3d = []
+    if args.n3d > 0:
+        print("\n3D (6 serbestlik derecesi, mükemmel durum bilgisi):")
+        rows3d = compare_3d(args.n3d)
+        with open("karsilastirma.md", "a", encoding="utf-8") as f:
+            f.write(f"\n## 3D ({args.n3d} rastgele senaryo)\n\n")
+            f.write("| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |\n|---|---|---|---|\n")
+            for r in rows3d:
+                f.write(f"| {r['name']} | {r['success']}/{r['n']} (%{r['rate']:.0f}) | "
+                        f"{r['median_miss']:.2f} m | {r['median_fuel']:.0f} kg |\n")
     chart(results, "karsilastirma.png")
     print("\nKaydedildi: karsilastirma.md, karsilastirma.png")
 

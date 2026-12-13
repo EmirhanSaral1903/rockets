@@ -5,3 +5,6 @@ train_log.txt
 compare_log.txt
 models/*
 !models/best_model.zip
+!models/bc_only.zip
+LINKEDIN_TASLAK.md
+.pytest_cache/

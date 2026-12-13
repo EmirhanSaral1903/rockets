@@ -1,11 +1,15 @@
 # Roket Dikey İniş Simülasyonu
 
-Rüzgâr ve gürültülü sensörler altında bir roket iticisinin iniş platformuna dikey
-olarak inmesini sağlayan 2D simülasyon. Üç farklı güdüm yöntemi (PID, G-FOLD
-konveks optimizasyon, pekiştirmeli öğrenme), Kalman filtresi ile durum kestirimi
-ve aerodinamik-farkında itki tahsisi içerir.
+![tests](https://github.com/EmirhanSaral1903/rockets/actions/workflows/tests.yml/badge.svg)
 
-<img src="inis.gif" width="420" alt="G-FOLD güdümüyle iniş animasyonu">
+Rüzgâr ve gürültülü sensörler altında bir roket iticisinin iniş platformuna dikey
+olarak inmesini sağlayan 2D ve 3D (6 serbestlik dereceli) simülasyon. Üç farklı
+güdüm yöntemi (PID, G-FOLD konveks optimizasyon, pekiştirmeli öğrenme), Kalman
+filtresi ile durum kestirimi ve aerodinamik-farkında itki tahsisi içerir.
+
+Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
+
+<img src="inis.gif" width="400" alt="2D iniş animasyonu"> <img src="inis3d.gif" width="400" alt="3D iniş animasyonu">
 
 ## Kurulum
 
@@ -18,11 +22,13 @@ ve aerodinamik-farkında itki tahsisi içerir.
     .venv\Scripts\python main.py                        # PID + Kalman, animasyon
     .venv\Scripts\python main.py --guidance gfold       # yakıt-optimal güdüm
     .venv\Scripts\python main.py --guidance rl          # eğitilmiş RL ajanı (models/best_model.zip)
+    .venv\Scripts\python main3d.py --guidance gfold     # 3D simülasyon
     .venv\Scripts\python main.py --aero                 # aerodinamik-farkında tahsis
     .venv\Scripts\python main.py --estimator raw        # Kalman filtresi kapalı
     .venv\Scripts\python main.py --monte-carlo 100      # başarı oranı testi
-    .venv\Scripts\python train_rl.py --steps 2000000    # RL eğitimi (~1 saat)
-    .venv\Scripts\python compare.py                     # tüm yöntemleri karşılaştır
+    .venv\Scripts\python train_rl.py --bc-episodes 400 --steps 1000000   # RL: taklit + PPO
+    .venv\Scripts\python compare.py                     # tüm yöntemleri karşılaştır (2D + 3D)
+    .venv\Scripts\python -m pytest -q                   # testler
 
 ## Mimari
 
@@ -42,6 +48,10 @@ ve aerodinamik-farkında itki tahsisi içerir.
 | `landing/simulation.py` | Simülasyon döngüsü, rüzgâr modeli, iniş değerlendirmesi |
 | `landing/montecarlo.py` | Rastgele senaryolarla toplu test |
 | `landing/visualize.py` | Animasyon, sonuç ve kestirim grafikleri |
+| `landing3d/rocket3d.py` | 3D fizik: kuaterniyon tutum, Euler denklemi, 2 eksenli gimbal, RCS |
+| `landing3d/control3d.py` | 3D PID ve G-FOLD güdüm, kuaterniyon tabanlı tutum kontrolü |
+| `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
+| `tests/` | Fizik, kestirim ve güdüm testleri (GitHub Actions'ta otomatik çalışır) |
 
 ## Yöntemler ve öğrenilenler
 
@@ -76,6 +86,15 @@ planlanır. Öğrenilenler:
 istenen ivmeyi seçer); tutum kontrolü diğer yöntemlerle aynıdır, karşılaştırma
 adildir. Ödül: platforma yaklaşma ve yavaşlama için potansiyel tabanlı
 şekillendirme + başarılı iniş ödülü + temas hatası cezası.
+- Sıfırdan PPO: %11. İlk denemede ajan havada asılı kalıp yakıtı bitirmeyi öğrendi.
+- **G-FOLD taklidi (behavior cloning):** uzmanın 400 inişi kaydedilip ağ gözetimli
+  öğrenmeyle eğitildi → **%92**. Değer ağı da uzman getirileriyle önceden eğitilir.
+- Taklit + PPO ince ayarı: ilk adımlarda başarı %90'dan %22'ye düştü (keşif ve
+  değer hataları öğrenileni bozdu), sonra toparlanıp %92.5'e çıktı.
+
+**6. 3D (6 serbestlik derecesi).** Tutum kuaterniyonla tutulur, iki eksenli gimbal
+eğimi, soğuk gaz iticileri (RCS) roll dönüşünü kontrol eder. 2D'deki güdüm
+yöntemleri vektör hâline getirildi; G-FOLD planlayıcı aynı kodla 2D ve 3D çözer.
 
 ## Sonuçlar
 
@@ -94,7 +113,11 @@ yeniden üretilebilir.
 | PID + aero / Kalman | 87/100 (%87) | 3.67 m | 3883 kg | 46 s |
 | G-FOLD / Kalman | 99/100 (%99) | 1.29 m | 4065 kg | 82 s |
 | G-FOLD + aero / Kalman | 96/100 (%96) | 1.79 m | 4038 kg | 142 s |
-| RL (PPO) / Kalman | 11/100 (%11) | 26.94 m | 4879 kg | 56 s |
+| RL: sıfırdan PPO / Kalman | 11/100 (%11) | 26.94 m | 4879 kg | 56 s |
+| RL: G-FOLD taklidi* | %92 | – | – | – |
+
+\* Eğitim ortamında 50 senaryoda ölçüldü; 100 senaryoluk Kalman'lı karşılaştırma için
+`python compare.py` çalıştırın.
 
 **Yorum:**
 - **G-FOLD %99** ile açık ara en iyisi ve platform merkezine en yakın iniyor
@@ -107,16 +130,20 @@ yeniden üretilebilir.
 - **Aerodinamik-farkında tahsis** bu senaryolarda belirgin kazanç sağlamadı;
   G-FOLD ile birlikte %99 → %96 (fark 100 senaryoda istatistiksel gürültü
   düzeyinde). Aerodinamik model rüzgârı bilmediği için tahmin hatası da var.
-- **RL (PPO) %11**: 2 milyon adımlık eğitimden sonra ajan yavaşlayıp yere inmeyi
-  öğrendi ama platforma yönelmeyi tam öğrenemedi (medyan ıskalama 27 m).
-  İlk eğitimde ise havada asılı kalıp yakıtı bitirmeyi öğrenmişti (ödül
-  şekillendirmesindeki klasik "yerel optimum" tuzağı). İyileştirme fikirleri:
-  daha uzun eğitim, müfredat (curriculum) öğrenmesi — önce kolay senaryolar —,
-  veya PID/G-FOLD'u taklit ederek başlatma (behavior cloning).
+- **RL**: sıfırdan PPO %11'de kaldı (yavaşlamayı öğrendi, platforma yönelmeyi
+  öğrenemedi). G-FOLD'u taklit ederek başlatılan aynı ağ %92'ye ulaştı: güçlü bir
+  klasik çözüm varken RL'nin en verimli kullanımı onu taklit edip üzerine inşa etmek.
+
+**3D sonuçlar** (50 rastgele senaryo, yön ve rüzgâr açısı da rastgele):
+
+| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|
+| PID 3D | %82 | 4.45 m | 3955 kg |
+| G-FOLD 3D | %98 | 2.40 m | 4320 kg |
 
 ## Sonraki adımlar
 
-- **3D'ye geçiş:** iki eksenli gimbal, yuvarlanma (roll) kontrolü, kuaterniyon tutum.
+- **3D'de Kalman filtresi:** kuaterniyon için hata-durumlu (error-state) EKF.
 - **Gerçek donanım:** ESP32 + IMU ile aktif stabilizasyonlu model roket; buradaki
   Kalman filtresi ve tutum PD'si doğrudan taşınabilir.
 - **Rüzgâr kestirimi:** Kalman durumuna rüzgârı ekleyip G-FOLD planına beslemek.
