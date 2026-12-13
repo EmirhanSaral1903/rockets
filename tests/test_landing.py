@@ -115,3 +115,48 @@ def test_rl_env_api():
     from stable_baselines3.common.env_checker import check_env
     from landing.rl import LandingEnv
     check_env(LandingEnv(seed=0))
+
+
+# --- Saçılım modeli ve SIL ---------------------------------------------------
+
+def test_thrust_misalignment_creates_torque():
+    import dataclasses
+    p = dataclasses.replace(P, thrust_misalign=math.radians(0.5))
+    s = RocketState(x=0, y=500, vx=0, vy=0, fuel=P.fuel_mass)
+    s2 = step(s, 0.5, 0.0, 0.0, 0.01, p)
+    assert s2.omega < 0      # pozitif kayma = pozitif gimbal gibi davranır
+
+
+def test_gnss_outage_suppresses_gnss_only():
+    from landing.estimation import Sensors
+    sens = Sensors(noise=1.0, rng=random.Random(0), gnss_outage=(0.0, 1.0))
+    s = RocketState(x=0, y=100, vx=0, vy=0, fuel=1000)
+    got_gnss = got_att = False
+    for _ in range(50):                 # 0.5 s, tamamı kesinti içinde
+        m = sens.read(s, (0.0, 0.0))
+        got_gnss |= m.gnss_pos is not None
+        got_att |= m.att is not None
+    assert not got_gnss and got_att
+
+
+def test_kalman_survives_gnss_outage():
+    r = simulate(default_init(), P, wind=Wind(rng=random.Random(0)), gnss_outage=(10, 16))
+    assert r.success, r.reasons
+
+
+def test_sil_cpp_controller_matches_python():
+    import shutil
+    if shutil.which("g++") is None:
+        pytest.skip("g++ yok")
+    from landing.external import ExternalController
+    kw = dict(estimator="perfect", noise=0.0)
+    ref = simulate(default_init(), P, wind=Wind(rng=random.Random(0)), **kw)
+    ext = ExternalController("sil")
+    try:
+        res = simulate(default_init(), P, controller=ext, wind=Wind(rng=random.Random(0)), **kw)
+    finally:
+        ext.close()
+    assert res.success == ref.success
+    assert abs(res.final.x - ref.final.x) < 0.05
+    n = min(len(ref.log["t"]), len(res.log["t"]))
+    assert np.abs(ref.log["throttle"][:n] - res.log["throttle"][:n]).max() < 1e-3

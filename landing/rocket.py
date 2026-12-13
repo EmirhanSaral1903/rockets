@@ -28,6 +28,7 @@ class RocketParams:
     cd_axial: float = 0.8           # eksenel sürükleme katsayısı
     cd_normal: float = 1.2          # yanal sürükleme katsayısı
     cp_offset: float = 2.0          # m (basınç merkezi, ağırlık merkezinin üstünde)
+    thrust_misalign: float = 0.0    # rad, motor ekseninin üretim/montaj kayması
 
     @property
     def axial_area(self) -> float:
@@ -98,7 +99,8 @@ def step(s: RocketState, throttle: float, gimbal_cmd: float, wind: float,
     thrust = throttle * p.max_thrust
 
     # İtki kuvveti (gövde ekseni + gimbal açısı yönünde)
-    ang = s.theta + n.gimbal
+    eff_gimbal = n.gimbal + p.thrust_misalign   # gerçek itki yönü (kayma dahil)
+    ang = s.theta + eff_gimbal
     fx = thrust * math.sin(ang)
     fy = thrust * math.cos(ang)
 
@@ -112,7 +114,7 @@ def step(s: RocketState, throttle: float, gimbal_cmd: float, wind: float,
 
     # Dönme: gimbal torku + basınç merkezindeki yanal kuvvetin torku
     I = inertia(m, p)
-    alpha = (-thrust * p.gimbal_arm * math.sin(n.gimbal) + p.cp_offset * f_n) / I
+    alpha = (-thrust * p.gimbal_arm * math.sin(eff_gimbal) + p.cp_offset * f_n) / I
 
     n.vx = s.vx + ax * dt
     n.vy = s.vy + ay * dt

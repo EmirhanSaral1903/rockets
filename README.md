@@ -28,6 +28,9 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python main.py --monte-carlo 100      # başarı oranı testi
     .venv\Scripts\python train_rl.py --bc-episodes 400 --steps 1000000   # RL: taklit + PPO
     .venv\Scripts\python compare.py                     # tüm yöntemleri karşılaştır (2D + 3D)
+    .venv\Scripts\python dispersion_analysis.py         # saçılım analizi (model belirsizliği)
+    .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
+    .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
     .venv\Scripts\python -m pytest -q                   # testler
 
 ## Mimari
@@ -51,7 +54,11 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing3d/rocket3d.py` | 3D fizik: kuaterniyon tutum, Euler denklemi, 2 eksenli gimbal, RCS |
 | `landing3d/control3d.py` | 3D PID ve G-FOLD güdüm, kuaterniyon tabanlı tutum kontrolü |
 | `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
-| `tests/` | Fizik, kestirim ve güdüm testleri (GitHub Actions'ta otomatik çalışır) |
+| `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
+| `landing/external.py`, `hil.py` | Harici kontrolcü köprüsü (SIL süreci veya ESP32 seri port) |
+| `firmware/` | ESP32 yazılımı (PlatformIO) ve C++ kontrolcü — [kurulum](firmware/README.md) |
+| `sil/` | Aynı C++ kontrolcünün bilgisayar için derlenen sürümü |
+| `tests/` | Fizik, kestirim, güdüm ve SIL testleri (GitHub Actions'ta otomatik çalışır) |
 
 ## Yöntemler ve öğrenilenler
 
@@ -95,6 +102,19 @@ adildir. Ödül: platforma yaklaşma ve yavaşlama için potansiyel tabanlı
 **6. 3D (6 serbestlik derecesi).** Tutum kuaterniyonla tutulur, iki eksenli gimbal
 eğimi, soğuk gaz iticileri (RCS) roll dönüşünü kontrol eder. 2D'deki güdüm
 yöntemleri vektör hâline getirildi; G-FOLD planlayıcı aynı kodla 2D ve 3D çözer.
+
+**7. Saçılım analizi.** Gerçek roketin parametreleri nominalden rastgele saptırılır
+(kütle ±%5, itki ±%3, Isp ±%2, sürükleme ±%30, gimbal gecikmesi ±%60, itki ekseni
+kayması ±0.5°); kontrolcü nominal modeli kullanmaya devam eder. Senaryoların
+~%30'unda GNSS 2–6 s kesilir (karıştırma senaryosu). Her faktör için küçük ve büyük
+sapma dilimlerindeki başarı karşılaştırılır, en kritik parametre için başarısızlık
+sınırı taranır. PID bu koşullarda %87'den %82'ye düşer.
+
+**8. SIL / HIL.** PID kontrolcü C++'a taşındı (`float`, ESP32 FPU'su için). Aynı
+kaynak kod hem ESP32 yazılımına hem bilgisayar sürecine derlenir. SIL'de C++ ve
+Python kontrolcüleri 20/20 senaryoda aynı sonucu verir (maks. gaz kolu farkı
+3.5·10⁻⁵, tek duyarlıklı hesaplamadan); tur süresi 0.4 ms (100 Hz bütçesi 10 ms).
+ESP32 yazılımı hazır, ancak gerçek donanımda henüz test edilmedi.
 
 ## Sonuçlar
 
@@ -144,6 +164,6 @@ yeniden üretilebilir.
 ## Sonraki adımlar
 
 - **3D'de Kalman filtresi:** kuaterniyon için hata-durumlu (error-state) EKF.
-- **Gerçek donanım:** ESP32 + IMU ile aktif stabilizasyonlu model roket; buradaki
-  Kalman filtresi ve tutum PD'si doğrudan taşınabilir.
+- **Gerçek donanımda HIL:** `firmware/` yazılımını bir ESP32'ye yükleyip
+  `hil.py --port` ile test etmek; sonra gerçek bir IMU bağlamak.
 - **Rüzgâr kestirimi:** Kalman durumuna rüzgârı ekleyip G-FOLD planına beslemek.

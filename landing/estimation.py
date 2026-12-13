@@ -31,8 +31,12 @@ class Measurements:
 
 
 class Sensors:
-    def __init__(self, noise: float = 1.0, rng: random.Random = None):
+    def __init__(self, noise: float = 1.0, rng: random.Random = None,
+                 gnss_outage: tuple = None, dt: float = 0.01):
+        """gnss_outage: (başlangıç, bitiş) saniye — bu aralıkta GNSS ölçümü gelmez
+        (karıştırma/jamming veya anten sorunu senaryosu)."""
         self.n = noise
+        self.gnss_outage, self.dt = gnss_outage, dt
         self.rng = rng or random.Random()
         g = self.rng.gauss
         self.acc_bias = (g(0, 0.05 * noise), g(0, 0.05 * noise))
@@ -47,9 +51,12 @@ class Sensors:
                  true_acc[1] + G0 + self.acc_bias[1] + g(0, 0.05 * n)),
             gyro=s.omega + self.gyro_bias + g(0, math.radians(0.1) * n),
         )
-        if self.k % 10 == 0:
+        t = self.k * self.dt
+        outage = self.gnss_outage and self.gnss_outage[0] <= t < self.gnss_outage[1]
+        if self.k % 10 == 0 and not outage:
             m.gnss_pos = (s.x + g(0, 1.5 * n), s.y + g(0, 1.5 * n))
             m.gnss_vel = (s.vx + g(0, 0.1 * n), s.vy + g(0, 0.1 * n))
+        if self.k % 10 == 0:
             m.att = s.theta + g(0, math.radians(0.3) * n)
         if self.k % 5 == 0 and s.y < 300:
             m.alt = s.y + g(0, 0.2 * n)

@@ -55,14 +55,15 @@ def evaluate(s: RocketState) -> tuple:
 def simulate(init: RocketState, params: RocketParams = None,
              controller: LandingController = None, wind: Wind = None,
              dt: float = 0.01, t_max: float = 120.0, noise: float = 1.0,
-             estimator: str = "kalman", seed: int = 0) -> Result:
+             estimator: str = "kalman", seed: int = 0,
+             gnss_outage: tuple = None) -> Result:
     """estimator: "perfect" (gerçek durum), "raw" (ham sensör), "kalman".
     noise: sensör gürültüsü çarpanı (1.0 = tipik sensör)."""
     rng = random.Random(seed)
     params = params or RocketParams()
     controller = controller or LandingController(params)
     wind = wind or Wind(rng=rng)
-    sensors = Sensors(noise, random.Random(seed + 10_000))
+    sensors = Sensors(noise, random.Random(seed + 10_000), gnss_outage, dt)
     est = make_estimator(estimator if noise > 0 else "perfect", init, noise)
 
     s = init.copy()

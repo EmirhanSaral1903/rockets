@@ -8,3 +8,7 @@ models/*
 !models/bc_only.zip
 LINKEDIN_TASLAK.md
 .pytest_cache/
+sil/sil_ctrl
+sil/sil_ctrl.exe
+firmware/.pio/
+dispersion_log.txt
