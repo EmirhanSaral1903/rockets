@@ -21,7 +21,11 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
     PID'e ileri besleme (`wind_ff=True`). Saçılımda G-FOLD %94.5 → %98.5, PID %82 → %87
     (McNemar p 0.04 / 0.006). `wind_analysis.py` → `ruzgar.*`. Varsayılan kapalı.
 12. **3D hata-durumlu EKF** (`landing3d/estimation3d.py`, 15 durum): `simulate3d(estimator="ekf")`.
-    PID 3D %82, G-FOLD 3D %100 (sensörlerle). Testler: 27.
+    PID 3D %82, G-FOLD 3D %100 (sensörlerle).
+13. **3D rüzgâr kestirimi** (`WindKF3D`, `State3D.wind`, `GFoldGuidance3D(use_wind)`,
+    `PIDGuidance3D(wind_ff)`). Güçlü rüzgâr seti (`strong_wind=True`, 100 senaryo):
+    G-FOLD %85 → %95 (p 0.013), PID %64 → %81. Standart sette G-FOLD %100 kalır,
+    ıskalama 2.18 → 1.61 m. Testler: 29.
 
 ## Dosya yapısı
 
@@ -59,6 +63,7 @@ RAPOR.md, README.md, karsilastirma.*, dispersiyon*.*, ruzgar*.*
 Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılımla devam ediliyor.
 `firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
 
-Rüzgâr kestirimi ve 3D EKF tamamlandı. Öneriler:
-1. Rüzgâr kestirimini 3D'ye (iki yatay eksen) genişletip 3D G-FOLD'a beslemek.
-2. Çok güçlü esintiler için iniş penceresi / iptal mantığı.
+Rüzgâr kestirimi (2D + 3D) ve 3D EKF tamamlandı. Öneriler:
+1. 3D saçılım analizi (model belirsizliği + GNSS kesintisi).
+2. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).
+3. Çok güçlü esintiler için iniş penceresi / iptal mantığı.

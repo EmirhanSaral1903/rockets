@@ -91,3 +91,36 @@ def test_gfold3d_lands_with_ekf():
     assert r.success, r.reasons
     err = np.linalg.norm(r.log["r_est"] - r.log["r"], axis=1)
     assert np.sqrt(np.mean(err ** 2)) < 1.5      # ham GNSS: ~2.6 m
+
+
+# --- 3D rüzgâr kestirimi -----------------------------------------------------
+
+def test_wind3d_estimate_tracks_true_wind():
+    from landing3d import estimation3d as E
+    est = []
+    orig = E.ErrorStateEKF.update
+
+    def spy(self, meas, ts, dt):
+        s = orig(self, meas, ts, dt)
+        est.append(s.wind)
+        return s
+
+    E.ErrorStateEKF.update = spy
+    try:
+        r = simulate3d(default_init(), P, LandingController3D(P),
+                       Wind2D(8.0, 2.0, rng=random.Random(4)), estimator="ekf", seed=4)
+    finally:
+        E.ErrorStateEKF.update = orig
+    w = r.log["wind"]
+    we = np.array(est[:len(w)])
+    k = len(w) // 4
+    err = we[k:] - w[k:]
+    assert np.all(np.abs(err.mean(axis=0)) < 1.0)
+    assert np.sqrt(np.mean(np.sum(err ** 2, axis=1))) < 2.0
+
+
+def test_gfold3d_with_wind_estimate_lands():
+    r = simulate3d(default_init(), P,
+                   LandingController3D(P, guidance=GFoldGuidance3D(P, use_wind=True)),
+                   Wind2D(10.0, 0.7, 4.0, rng=random.Random(2)), estimator="ekf", seed=2)
+    assert r.success, r.reasons

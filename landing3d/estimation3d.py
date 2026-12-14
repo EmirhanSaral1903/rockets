@@ -18,6 +18,12 @@ Neden "hata-durumlu"?
       - Her düzeltmeden sonra hata nominal duruma eklenir (q ← q ⊗ δq) ve
         sıfırlanır. Böylece kuaterniyon her zaman birim kalır.
     Bu yapı uçuş yazılımlarında (ör. uzay aracı navigasyonu) standarttır.
+
+Rüzgâr kestirimi (WindKF3D):
+    2D'deki yöntemin iki yatay eksenli hâli. Gövde eksenindeki ivmeölçerden
+    bilinen itki çıkarılınca aerodinamik kuvvet kalır; bu kuvvet bağıl hıza
+    (v − w) bağlıdır. Durum w = (wx, wy), ölçüm 3 bileşenli aerodinamik ivme,
+    Jacobian sayısal türevle alınır.
 """
 
 import math
@@ -28,7 +34,8 @@ import numpy as np
 
 from landing.rocket import G0
 
-from .rocket3d import State3D, quat_from_axis_angle, quat_mul, quat_to_rot
+from .rocket3d import (Rocket3DParams, State3D, aero_body, mass, quat_from_axis_angle,
+                       quat_mul, quat_to_rot, thrust_body)
 
 GRAV = np.array([0.0, 0.0, -G0])
 
@@ -91,15 +98,50 @@ class Sensors3D:
         return m
 
 
+class WindKF3D:
+    """Yatay rüzgâr vektörü için 2 durumlu genişletilmiş Kalman filtresi."""
+
+    def __init__(self, p: Rocket3DParams, sigma0: float = 8.0, q: float = 10.0,
+                 r_acc: float = 0.15):
+        self.p = p
+        self.w = np.zeros(2)
+        self.P = np.eye(2) * sigma0 ** 2
+        self.Q, self.R = np.eye(2) * q, np.eye(3) * r_acc ** 2
+
+    def _h(self, w, Rb, v, alt, m):
+        v_rel_b = Rb.T @ (v - np.array([w[0], w[1], 0.0]))
+        return aero_body(v_rel_b, alt, self.p)[0] / m
+
+    def update(self, acc_b, q, v, alt, ts: State3D, dt):
+        p = self.p
+        self.P = self.P + self.Q * dt
+        m = mass(ts, p)
+        T = ts.throttle * p.max_thrust if ts.fuel > 0 else 0.0
+        z = acc_b - thrust_body(T, ts.gimbal) / m      # ölçülen aerodinamik ivme (gövde)
+        Rb = quat_to_rot(q)
+        h = self._h(self.w, Rb, v, alt, m)
+        H = np.zeros((3, 2))
+        for k in range(2):
+            d = np.zeros(2)
+            d[k] = 0.1
+            H[:, k] = (self._h(self.w + d, Rb, v, alt, m) - self._h(self.w - d, Rb, v, alt, m)) / 0.2
+        S = H @ self.P @ H.T + self.R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.w = np.clip(self.w + K @ (z - h), -40.0, 40.0)
+        self.P = (np.eye(2) - K @ H) @ self.P
+        return self.w.copy()
+
+
 # Hata durumu dilimleri
 P_, V_, TH, BA, BG = (slice(0, 3), slice(3, 6), slice(6, 9),
                       slice(9, 12), slice(12, 15))
 
 
 class ErrorStateEKF:
-    def __init__(self, init: State3D, noise: float = 1.0):
+    def __init__(self, init: State3D, noise: float = 1.0, params: Rocket3DParams = None):
         n = max(noise, 1e-3)
         self.n = n
+        self.wind = WindKF3D(params or Rocket3DParams())
         self.r, self.v, self.q = init.r.copy(), init.v.copy(), init.q.copy()
         self.ba, self.bg = np.zeros(3), np.zeros(3)
         self.omega = np.zeros(3)
@@ -186,6 +228,8 @@ class ErrorStateEKF:
             self.correct_att(meas.att)
         s = true_state.copy()   # yakıt, gimbal, gaz kolu: araç kendi biliyor
         s.r, s.v, s.q, s.w = self.r.copy(), self.v.copy(), self.q.copy(), self.omega.copy()
+        s.wind = self.wind.update(meas.acc - self.ba, self.q, self.v, self.r[2],
+                                  true_state, dt)
         return s
 
 

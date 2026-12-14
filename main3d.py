@@ -6,6 +6,7 @@
     python main3d.py --no-anim --gif inis3d.gif
     python main3d.py --monte-carlo 50
     python main3d.py --estimator ekf       # sensör gürültüsü + hata-durumlu EKF
+    python main3d.py --guidance gfold --estimator ekf --wind-est   # + rüzgâr kestirimi
 """
 
 import argparse
@@ -16,15 +17,19 @@ import warnings
 
 import numpy as np
 
-from landing3d.control3d import GFoldGuidance3D, LandingController3D
+from landing.controller import ControllerGains
+from landing3d.control3d import GFoldGuidance3D, LandingController3D, PIDGuidance3D
 from landing3d.rocket3d import Rocket3DParams, State3D
 from landing3d.sim3d import Wind2D, monte_carlo3d, simulate3d
 
 warnings.filterwarnings("ignore")
 
 
-def make_controller(p, guidance):
-    return LandingController3D(p, guidance=GFoldGuidance3D(p) if guidance == "gfold" else None)
+def make_controller(p, guidance, wind_est=False):
+    if guidance == "gfold":
+        return LandingController3D(p, guidance=GFoldGuidance3D(p, use_wind=wind_est))
+    return LandingController3D(p, guidance=PIDGuidance3D(ControllerGains(), p,
+                                                         wind_ff=wind_est))
 
 
 def main():
@@ -47,12 +52,18 @@ def main():
     ap.add_argument("--monte-carlo", type=int, metavar="N")
     ap.add_argument("--estimator", choices=["perfect", "ekf"], default="perfect",
                     help="perfect: gerçek durum; ekf: sensörler + hata-durumlu EKF")
+    ap.add_argument("--wind-est", action="store_true",
+                    help="rüzgâr kestirimini güdüme besle (--estimator ekf ile anlamlı)")
+    ap.add_argument("--strong-wind", action="store_true",
+                    help="Monte Carlo'da güçlü rüzgâr senaryoları (6–12 m/s)")
     args = ap.parse_args()
     p = Rocket3DParams()
 
     if args.monte_carlo:
-        r = monte_carlo3d(args.guidance, lambda q: make_controller(q, args.guidance),
-                          n=args.monte_carlo, verbose=True, estimator=args.estimator)
+        r = monte_carlo3d(args.guidance,
+                          lambda q: make_controller(q, args.guidance, args.wind_est),
+                          n=args.monte_carlo, verbose=True, estimator=args.estimator,
+                          strong_wind=args.strong_wind)
         print(f"\n{r['name']}: {r['success']}/{r['n']} (%{r['rate']:.0f})  "
               f"medyan ıskalama {r['median_miss']:.2f} m  "
               f"medyan yakıt {r['median_fuel']:.0f} kg")
@@ -64,7 +75,7 @@ def main():
     import matplotlib.pyplot as plt
     from landing3d.viz3d import animate3d, plot3d
 
-    ctrl = make_controller(p, args.guidance)
+    ctrl = make_controller(p, args.guidance, args.wind_est)
     init = State3D(r=np.array(args.pos), v=np.array(args.vel),
                    w=np.array([0.0, 0.0, args.roll_rate]), fuel=p.fuel_mass)
     wind = Wind2D(args.wind, math.radians(args.wind_dir), rng=random.Random(args.seed))

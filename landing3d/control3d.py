@@ -16,9 +16,9 @@ import numpy as np
 
 from landing.controller import ControllerGains
 from landing.gfold import GFoldPlanner
-from landing.rocket import G0
+from landing.rocket import G0, air_density
 
-from .rocket3d import Rocket3DParams, State3D, inertia, mass
+from .rocket3d import Rocket3DParams, State3D, aero_body, inertia, mass
 
 
 def clip_norm(v: np.ndarray, max_norm: float) -> np.ndarray:
@@ -32,9 +32,25 @@ class Cmd3D:
     v_ref: np.ndarray = None          # grafik için
 
 
+def wind_accel3d(s: State3D, p: Rocket3DParams) -> np.ndarray:
+    """Kestirilen rüzgârın yarattığı ek ivme (dünya ekseni, m/s²):
+    rüzgârlı ve rüzgârsız aerodinamik kuvvetlerin farkı."""
+    if not np.any(s.wind):
+        return np.zeros(3)
+    R = s.R
+    w3 = np.array([s.wind[0], s.wind[1], 0.0])
+    f_w = aero_body(R.T @ (s.v - w3), s.r[2], p)[0]
+    f_0 = aero_body(R.T @ s.v, s.r[2], p)[0]
+    return R @ (f_w - f_0) / mass(s, p)
+
+
 class PIDGuidance3D:
-    def __init__(self, g: ControllerGains):
+    """wind_ff=True: kestirilen rüzgârın kuvveti ileri besleme ile telafi edilir."""
+
+    def __init__(self, g: ControllerGains, params: Rocket3DParams = None,
+                 wind_ff: bool = False):
         self.g = g
+        self.p, self.wind_ff = params, wind_ff
         self.iz = 0.0
         self.ih = np.zeros(2)
 
@@ -53,6 +69,8 @@ class PIDGuidance3D:
         eh = vh_ref - s.v[:2]
         self.ih = np.clip(self.ih + eh * dt, -10, 10)
         ah = g.kh_p * eh + g.kh_i * self.ih
+        if self.wind_ff and self.p is not None:
+            ah = ah - wind_accel3d(s, self.p)[:2]
         return Cmd3D(np.array([ah[0], ah[1], az]), np.array([vh_ref[0], vh_ref[1], vz_ref]))
 
 
@@ -61,11 +79,12 @@ class GFoldGuidance3D:
 
     def __init__(self, p: Rocket3DParams, gains: ControllerGains = None,
                  replan_every: float = 1.0, h_terminal: float = 100.0,
-                 kp: float = 0.8, kd: float = 1.2, ki: float = 0.15):
-        self.p = p
+                 kp: float = 0.8, kd: float = 1.2, ki: float = 0.15,
+                 use_wind: bool = False):
+        self.p, self.use_wind = p, use_wind
         self.planner = GFoldPlanner(p, dim=3, target_alt=h_terminal, v_target=5.0,
                                     max_tilt_deg=12.0)
-        self.terminal = PIDGuidance3D(gains or ControllerGains())
+        self.terminal = PIDGuidance3D(gains or ControllerGains(), p, wind_ff=use_wind)
         self.replan_every, self.h_terminal = replan_every, h_terminal
         self.kp, self.kd, self.ki = kp, kd, ki
         self.i = np.zeros(3)
@@ -75,8 +94,17 @@ class GFoldGuidance3D:
         self.plans = []
         self.in_terminal = False
 
+    def _drag_model(self, s: State3D):
+        """2D ile aynı: yanal sürükleme a_h = -k (v_h - w) doğrusallaştırması."""
+        p, w = self.p, s.wind
+        v_rel = max(math.sqrt((np.sum((s.v[:2] - w) ** 2) + np.sum(w ** 2)) / 2), 1.0)
+        rho = air_density(s.r[2] / 2)
+        return 0.5 * rho * p.cd_normal * p.side_area * v_rel / mass(s, p), w
+
     def _replan(self, s: State3D) -> bool:
         m0 = mass(s, self.p)
+        if self.use_wind:
+            self.planner.set_drag(*self._drag_model(s))
         sol = None
         if self.plan is not None:
             t_rem = self.plan[1] - (self.t - self.plan[0])
@@ -137,6 +165,8 @@ class LandingController3D:
         self.p = p
         self.g = gains or ControllerGains()
         self.guidance = guidance or PIDGuidance3D(self.g)
+        if isinstance(self.guidance, PIDGuidance3D) and self.guidance.p is None:
+            self.guidance.p = p
         self.k_roll = k_roll
 
     def update(self, s: State3D, dt: float) -> Control3D:

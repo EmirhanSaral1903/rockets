@@ -25,6 +25,8 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python main.py --guidance rl          # eğitilmiş RL ajanı (models/best_model.zip)
     .venv\Scripts\python main3d.py --guidance gfold     # 3D simülasyon
     .venv\Scripts\python main3d.py --estimator ekf      # 3D, sensörler + hata-durumlu EKF
+    .venv\Scripts\python main3d.py --guidance gfold --estimator ekf --wind-est   # + rüzgâr kestirimi
+    .venv\Scripts\python main3d.py --guidance gfold --estimator ekf --wind-est --monte-carlo 100 --strong-wind
     .venv\Scripts\python main.py --aero                 # aerodinamik-farkında tahsis
     .venv\Scripts\python main.py --estimator raw        # Kalman filtresi kapalı
     .venv\Scripts\python main.py --monte-carlo 100      # başarı oranı testi
@@ -56,7 +58,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing/visualize.py` | Animasyon, sonuç ve kestirim grafikleri |
 | `landing3d/rocket3d.py` | 3D fizik: kuaterniyon tutum, Euler denklemi, 2 eksenli gimbal, RCS |
 | `landing3d/control3d.py` | 3D PID ve G-FOLD güdüm, kuaterniyon tabanlı tutum kontrolü |
-| `landing3d/estimation3d.py` | 3D sensör modeli ve hata-durumlu EKF (15 durum, kuaterniyon) |
+| `landing3d/estimation3d.py` | 3D sensör modeli, hata-durumlu EKF (15 durum, kuaterniyon), 2 eksenli rüzgâr kestirimi |
 | `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
 | `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
@@ -146,6 +148,12 @@ dönme hatasını kestirir ve her düzeltmeden sonra kuaterniyona ekler — böy
 kuaterniyon hep birim kalır ve kovaryans tekil olmaz. Kestirim hatası: konum
 ~0.4 m (ham GNSS ~2.6 m), hız ~0.05 m/s, gövde ekseni ~0.07° (ham 0.3°).
 
+**11. 3D rüzgâr kestirimi.** 2D yöntemin iki yatay eksenli hâli: gövde eksenli
+ivmeölçerden bilinen itki çıkarılır, kalan 3 bileşenli aerodinamik ivmeden
+rüzgâr vektörü `(wx, wy)` 2 durumlu bir EKF ile kestirilir (hata ~0.7–1.1 m/s
+RMS, sapmasız). Kestirim 3D G-FOLD planına (yanal sürükleme, iki eksende) ve
+3D PID'e (ileri besleme) beslenir.
+
 ## Sonuçlar
 
 Aynı 100 rastgele senaryo (başlangıç: 800–1800 m irtifa, ±200 m yatay sapma,
@@ -190,10 +198,24 @@ yeniden üretilebilir.
 | PID 3D | 41/50 (%82) | 4.45 m | 3955 kg |
 | **G-FOLD 3D** | **49/50 (%98)** | **2.40 m** | 4320 kg |
 | PID 3D + EKF | 41/50 (%82) | 4.54 m | 3951 kg |
-| **G-FOLD 3D + EKF** | **50/50 (%100)** | **2.18 m** | 4305 kg |
+| G-FOLD 3D + EKF | 50/50 (%100) | 2.18 m | 4305 kg |
+| PID 3D + EKF + rüzgâr kestirimi | 44/50 (%88) | 4.44 m | 3946 kg |
+| **G-FOLD 3D + EKF + rüzgâr kestirimi** | **50/50 (%100)** | **1.61 m** | **4192 kg** |
 
 Gerçek durum yerine sensör + EKF kullanmak başarıyı düşürmüyor (G-FOLD'daki
-49 → 50 farkı tek senaryodur, gürültü düzeyindedir).
+49 → 50 farkı tek senaryodur, gürültü düzeyindedir). Bu senaryolarda rüzgâr
+kestirimi G-FOLD'un ıskalamasını ve yakıtını azaltıyor; PID'deki 41 → 44 farkı
+(3 düzelen, 0 bozulan, p = 0.25) ise anlamlı değil.
+
+**3D güçlü rüzgâr** (100 senaryo, aynı başlangıçlar, ortalama rüzgâr 6–12 m/s,
+esinti 1–5 m/s, sensörler + EKF):
+
+| Yöntem | Başarı | Medyan ıskalama | Düzelen / bozulan | McNemar p |
+|---|---|---|---|---|
+| PID 3D | %64 | 7.07 m | | |
+| PID 3D + rüzgâr kestirimi | %81 | 4.47 m | 17 / 0 | < 0.001 |
+| G-FOLD 3D | %85 | 3.41 m | | |
+| **G-FOLD 3D + rüzgâr kestirimi** | **%95** | **2.09 m** | 12 / 2 | 0.013 |
 
 ### Saçılım analizi (model belirsizliği + GNSS kesintisi)
 
@@ -241,8 +263,8 @@ senaryodur.
 
 ## Sonraki adımlar
 
-- **3D'de rüzgâr kestirimi:** 2D'deki yöntemi iki yatay eksene genişletip
-  3D G-FOLD'a beslemek (3D EKF hazır).
+- **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak
+  (rüzgâr ile tutum/ivmeölçer sapması arasındaki ilişki de kestirilir).
 - **Kalan başarısızlıklar:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin
   yanal kuvveti rüzgâra yetmiyor; bu fiziksel bir sınır. İniş kararını rüzgâra göre
   vermek (iniş penceresi / iptal mantığı) değerlendirilebilir.

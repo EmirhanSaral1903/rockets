@@ -64,7 +64,7 @@ def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
     s = init.copy()
     if estimator == "ekf":
         sensors = Sensors3D(noise, random.Random(seed + 10_000), dt)
-        est = ErrorStateEKF(init, noise)
+        est = ErrorStateEKF(init, noise, getattr(controller, "p", p))
     elif estimator == "perfect":
         sensors, est = None, PerfectEstimator3D()
     else:
@@ -79,6 +79,7 @@ def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
         s_est = est.update(meas, s, dt)
         u = controller.update(s_est, dt)
         w = wind.update(dt)
+        s.wind = w.copy()   # gerçek durum: PerfectEstimator3D için gerçek rüzgâr
         for k, val in (("t", t), ("r", s.r), ("v", s.v), ("axis", s.axis), ("w", s.w),
                        ("fuel", s.fuel), ("throttle", s.throttle), ("gimbal", s.gimbal),
                        ("wind", w), ("axis_ref", u.axis_ref), ("v_ref", u.v_ref),
@@ -99,8 +100,12 @@ def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
     return Result3D(ok, reasons, log, s)
 
 
-def scenarios3d(n: int, seed: int = 321):
+def scenarios3d(n: int, seed: int = 321, strong_wind: bool = False):
+    """strong_wind=True: aynı başlangıç koşulları, ama ortalama rüzgâr 6–12 m/s ve
+    esinti 1–5 m/s (rüzgâr kestirimini sınamak için zor senaryolar).
+    Döner: (indeks, başlangıç durumu, (rüzgâr hızı, yönü, esinti))."""
     rng = random.Random(seed)
+    rng_w = random.Random(seed * 7919)
     for i in range(n):
         ang = rng.uniform(0, 2 * math.pi)
         dist = rng.uniform(0, 200)
@@ -111,20 +116,24 @@ def scenarios3d(n: int, seed: int = 321):
                                    math.radians(rng.uniform(0, 3))),
             w=np.array([0.0, 0.0, rng.uniform(-0.3, 0.3)]),   # başlangıç roll hızı
         )
-        wind = (rng.uniform(0, 10), rng.uniform(0, 2 * math.pi))
+        wind = (rng.uniform(0, 10), rng.uniform(0, 2 * math.pi), 3.0)
+        if strong_wind:
+            wind = (rng_w.uniform(6, 12), rng_w.uniform(0, 2 * math.pi), rng_w.uniform(1, 5))
         yield i, init, wind
 
 
 def monte_carlo3d(name: str, make_controller, n: int = 50, verbose: bool = False,
-                  estimator: str = "perfect"):
+                  estimator: str = "perfect", strong_wind: bool = False):
     p = Rocket3DParams()
-    ok, misses, fuels = 0, [], []
+    ok, misses, fuels, outcomes = 0, [], [], []
     t0 = time.time()
-    for i, init, (ws, wd) in scenarios3d(n):
+    for i, init, (ws, wd, gust) in scenarios3d(n, strong_wind=strong_wind):
         init.fuel = p.fuel_mass
-        r = simulate3d(init, p, make_controller(p), Wind2D(ws, wd, rng=random.Random(i)),
+        r = simulate3d(init, p, make_controller(p),
+                       Wind2D(ws, wd, gust, rng=random.Random(i)),
                        estimator=estimator, seed=i)
         ok += r.success
+        outcomes.append(bool(r.success))
         misses.append(float(np.linalg.norm(r.final.r[:2])))
         fuels.append(p.fuel_mass - max(r.final.fuel, 0.0))
         if verbose and not r.success:
@@ -132,4 +141,4 @@ def monte_carlo3d(name: str, make_controller, n: int = 50, verbose: bool = False
                   f"{', '.join(r.reasons)}")
     return dict(name=name, success=ok, n=n, rate=100 * ok / n,
                 median_miss=float(np.median(misses)), median_fuel=float(np.median(fuels)),
-                wall=time.time() - t0)
+                wall=time.time() - t0, outcomes=outcomes)

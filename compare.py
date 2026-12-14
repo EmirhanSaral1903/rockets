@@ -47,15 +47,21 @@ def methods():
 
 
 def compare_3d(n):
-    from landing3d.control3d import GFoldGuidance3D, LandingController3D
+    from landing.controller import ControllerGains
+    from landing3d.control3d import GFoldGuidance3D, LandingController3D, PIDGuidance3D
     from landing3d.sim3d import monte_carlo3d
     rows = []
     pid = lambda p: LandingController3D(p)
     gfold = lambda p: LandingController3D(p, guidance=GFoldGuidance3D(p))
+    pid_w = lambda p: LandingController3D(
+        p, guidance=PIDGuidance3D(ControllerGains(), p, wind_ff=True))
+    gfold_w = lambda p: LandingController3D(p, guidance=GFoldGuidance3D(p, use_wind=True))
     for name, mk, est in (("PID 3D", pid, "perfect"),
                           ("G-FOLD 3D", gfold, "perfect"),
                           ("PID 3D + EKF", pid, "ekf"),
-                          ("G-FOLD 3D + EKF", gfold, "ekf")):
+                          ("G-FOLD 3D + EKF", gfold, "ekf"),
+                          ("PID 3D + EKF + rüzgâr kest.", pid_w, "ekf"),
+                          ("G-FOLD 3D + EKF + rüzgâr kest.", gfold_w, "ekf")):
         r = monte_carlo3d(name, mk, n=n, estimator=est)
         print(f"{name:<34} {r['success']:>3}/{r['n']:<3} %{r['rate']:5.1f}  "
               f"{r['median_miss']:6.2f} m  {r['median_fuel']:6.0f} kg  {r['wall']:6.1f} s",

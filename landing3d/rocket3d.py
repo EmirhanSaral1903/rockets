@@ -60,10 +60,12 @@ class State3D:
     fuel: float = 0.0
     gimbal: np.ndarray = field(default_factory=lambda: np.zeros(2))
     throttle: float = 0.0
+    # Yatay rüzgâr (wx, wy): gerçek durumda gerçek değer, kestirilen durumda tahmin
+    wind: np.ndarray = field(default_factory=lambda: np.zeros(2))
 
     def copy(self) -> "State3D":
         return State3D(self.r.copy(), self.v.copy(), self.q.copy(), self.w.copy(),
-                       self.fuel, self.gimbal.copy(), self.throttle)
+                       self.fuel, self.gimbal.copy(), self.throttle, self.wind.copy())
 
     @property
     def R(self) -> np.ndarray:

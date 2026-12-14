@@ -22,7 +22,9 @@ vermiştir. Ardından ivmeölçer ve sürükleme modelinden rüzgâr kestirilip 
 planına ve terminal faza beslenmiş; aynı saçılım senaryolarında G-FOLD başarısı
 %94.5'ten %98.5'e, PID %82'den %87'ye çıkmıştır (eşleştirilmiş McNemar testinde
 anlamlı). 3D modele 15 durumlu hata-durumlu EKF eklenmiş, sensörlerle de G-FOLD
-3D başarısı korunmuştur (%100).
+3D başarısı korunmuştur (%100). Rüzgâr kestirimi iki yatay eksenle 3D'ye de
+taşınmış; güçlü rüzgâr senaryolarında 3D G-FOLD %85'ten %95'e, 3D PID %64'ten
+%81'e çıkmıştır.
 
 ## 1. Problem
 
@@ -148,6 +150,13 @@ vektörüdür; düzeltmeden sonra `q ← q ⊗ exp(δθ)` ile nominal kuaterniyo
 ve hata sıfırlanır. Böylece kuaterniyon birim normunu korur ve kovaryans tekil
 olmaz. Kovaryans güncellemesinde sayısal kararlılık için Joseph biçimi kullanılır.
 
+**3.10 3D rüzgâr kestirimi.** 3.8'deki yöntem iki yatay eksene genişletilmiştir.
+Gövde eksenindeki (sapması çıkarılmış) ivmeölçerden itki vektörü çıkarılır; kalan
+3 bileşenli aerodinamik ivme, `h(w) = F_aero(Rᵀ(v − [wx, wy, 0])) / m` ölçüm
+modeliyle 2 durumlu bir EKF'ye verilir. Tutum ve hız EKF kestirimleri kullanılır.
+Kestirim 3D G-FOLD planına (her iki yatay eksende doğrusal sürükleme) ve 3D
+PID'e (ileri besleme) beslenir.
+
 ## 4. Sonuçlar
 
 **4.1 2D** (aynı 100 senaryo, Kalman filtresi, tipik sensör gürültüsü):
@@ -185,7 +194,9 @@ bilgisiyle, 40–50 senaryoluk ara değerlendirmeler):
 | PID 3D | %82 | 4.45 m | 3955 kg |
 | **G-FOLD 3D** | **%98** | **2.40 m** | 4320 kg |
 | PID 3D + EKF (sensörler) | %82 | 4.54 m | 3951 kg |
-| **G-FOLD 3D + EKF (sensörler)** | **%100** | **2.18 m** | 4305 kg |
+| G-FOLD 3D + EKF (sensörler) | %100 | 2.18 m | 4305 kg |
+| PID 3D + EKF + rüzgâr kestirimi | %88 | 4.44 m | 3946 kg |
+| **G-FOLD 3D + EKF + rüzgâr kestirimi** | **%100** | **1.61 m** | **4192 kg** |
 
 EKF kestirim hatası (RMS): konum ~0.4 m (ham GNSS ~2.6 m), hız ~0.05 m/s, gövde
 ekseni ~0.07° (ham tutum referansı 0.3°). Gerçek durum yerine kestirim
@@ -260,6 +271,24 @@ Kalan başarısızlıklarda esinti 15–25 m/s'ye ulaşır. En az gazdaki itkini
 sınırı içindeki yanal bileşeni bu rüzgârın kuvvetinden küçüktür; bu bir kontrol
 değil, fiziksel yetenek sınırıdır.
 
+**4.7 3D rüzgâr kestirimi.** 3D rüzgâr kestiriminin hatası 0.7–1.1 m/s RMS'tir
+ve sapmasızdır. Standart 50 senaryoda (4.3) G-FOLD zaten %100 olduğundan kazanç
+ıskalama (2.18 → 1.61 m) ve yakıtta (4305 → 4192 kg) görülür; PID'deki
+%82 → %88 farkı (3 düzelen, 0 bozulan, p = 0.25) anlamlı değildir. Bu nedenle
+aynı başlangıç koşullarıyla güçlü rüzgâr senaryoları (ortalama 6–12 m/s, esinti
+1–5 m/s, 100 senaryo) ayrıca çalıştırılmıştır:
+
+| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt | Düzelen / bozulan | McNemar p |
+|---|---|---|---|---|---|
+| PID 3D | %64 | 7.07 m | 3901 kg | | |
+| PID 3D + rüzgâr kestirimi | %81 | 4.47 m | 3897 kg | 17 / 0 | < 0.001 |
+| G-FOLD 3D | %85 | 3.41 m | 4376 kg | | |
+| **G-FOLD 3D + rüzgâr kestirimi** | **%95** | **2.09 m** | **4239 kg** | 12 / 2 | 0.013 |
+
+Sonuç 2D ile tutarlıdır: kestirim en çok güçlü rüzgârda işe yarar ve yakıt
+tüketimini de azaltır (plan rüzgârı baştan hesaba kattığı için düzeltme
+manevraları azalır).
+
 ## 5. Mühendislik dersleri
 
 Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunları ve
@@ -332,7 +361,8 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 ## 6. Sınırlamalar
 
 - Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
-- 3D modelde rüzgâr kestirimi henüz yoktur (EKF durumu kestirir, rüzgârı değil).
+- 3D'de rüzgâr ayrı bir filtreyle kestirilir; EKF durumuna katılmamıştır.
+- 3D modelde parametre saçılımı (model uyumsuzluğu) analizi yapılmamıştır.
 - Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
   hâlini kullanır; dikey rüzgâr ve rüzgâr kayması (yükseklikle değişim) yoktur.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
@@ -342,9 +372,10 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 
 ## 7. Sonraki adımlar
 
-- Rüzgâr kestirimini 3D'ye (iki yatay eksen) genişletip 3D G-FOLD'a beslemek.
+- 3D saçılım analizi (model belirsizliği + GNSS kesintisi) ile rüzgâr kestiriminin
+  dayanıklılığını ölçmek.
 - Çok güçlü esintiler için iniş penceresi / iptal mantığı.
-- Rüzgâr kestirimini 3D EKF'nin durumuna katmak (ayrı filtre yerine birleşik).
+- Rüzgârı 3D EKF'nin durumuna katmak (ayrı filtre yerine birleşik).
 
 ## Kaynaklar
 
