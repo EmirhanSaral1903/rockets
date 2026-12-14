@@ -206,3 +206,60 @@ def test_gfold_with_wind_estimate_lands():
                  LandingController(P, guidance=GFoldGuidance(P, use_wind=True)),
                  Wind(mean=8.0, rng=random.Random(1)), seed=1)
     assert r.success, r.reasons
+
+
+# --- Arıza toleransı (FDIR) ----------------------------------------------------
+
+def _fault_run(fault, estimator, seed=2):
+    from landing.gfold import GFoldGuidance
+    return simulate(default_init(), P,
+                    LandingController(P, guidance=GFoldGuidance(P, use_wind=True)),
+                    Wind(mean=6.0, rng=random.Random(seed)), seed=seed,
+                    fault=fault, estimator=estimator)
+
+
+def test_fdir_no_false_alarm_nominal():
+    r = _fault_run(None, "fdir")
+    assert r.success and r.log["fdir_events"] == []
+
+
+def test_fdir_isolates_gnss_jump():
+    from landing.faults import Fault
+    f = Fault("gnss_jump", 10.0, (40.0, 0.0))
+    assert not _fault_run(f, "kalman").success          # FDIR'siz: 40 m kayar
+    r = _fault_run(f, "fdir")
+    assert r.success, r.reasons
+    (t, msg), = r.log["fdir_events"]
+    assert "GNSS" in msg and 10.0 <= t < 10.5
+
+
+def test_fdir_relearns_accelerometer_bias():
+    from landing.faults import Fault
+    r = _fault_run(Fault("acc_bias", 10.0, (0.6, 0.0)), "fdir")
+    assert r.success, r.reasons
+    assert any("ivmeölçer" in m and "x" in m for _, m in r.log["fdir_events"])
+
+
+def test_fdir_isolates_altimeter_bias():
+    from landing.faults import Fault
+    r = _fault_run(Fault("alt_bias", 0.0, 20.0), "fdir")
+    assert r.success, r.reasons
+    assert [m for _, m in r.log["fdir_events"]][0].startswith("altimetre dışlandı")
+
+
+def test_make_pool_limits_blas_threads_in_workers():
+    """Paralel işçiler tek iş parçacıklı BLAS ile çalışmalı (bellek: süreç başına
+    ~3.7 GB yerine ~100 MB)."""
+    import os
+    from landing.parallel import THREAD_VARS, make_pool
+    saved = {v: os.environ.get(v) for v in THREAD_VARS}
+    try:
+        with make_pool(1) as ex:
+            got = list(ex.map(os.getenv, THREAD_VARS))
+    finally:
+        for v, val in saved.items():
+            if val is None:
+                os.environ.pop(v, None)
+            else:
+                os.environ[v] = val
+    assert got == ["1"] * len(THREAD_VARS)

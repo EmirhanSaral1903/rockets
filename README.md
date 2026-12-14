@@ -5,8 +5,9 @@
 Rüzgâr ve gürültülü sensörler altında bir roket iticisinin iniş platformuna dikey
 olarak inmesini sağlayan 2D ve 3D (6 serbestlik dereceli) simülasyon. Üç farklı
 güdüm yöntemi (PID, G-FOLD konveks optimizasyon, pekiştirmeli öğrenme), Kalman
-filtresi ile durum ve rüzgâr kestirimi, 3D'de kuaterniyon için hata-durumlu EKF
-ve aerodinamik-farkında itki tahsisi içerir.
+filtresi ile durum ve rüzgâr kestirimi, 3D'de kuaterniyon için hata-durumlu EKF,
+inovasyon testleriyle arıza tespiti ve toparlanma (FDIR) ve aerodinamik-farkında
+itki tahsisi içerir.
 
 Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 
@@ -35,6 +36,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python dispersion_analysis.py         # saçılım analizi (model belirsizliği)
     .venv\Scripts\python wind_analysis.py               # rüzgâr kestiriminin etkisi (~20 dk)
     .venv\Scripts\python dispersion3d_analysis.py       # 3D saçılım analizi (paralel, ~8 dk)
+    .venv\Scripts\python fault_analysis.py              # arıza toleransı / FDIR (paralel, ~4 dk)
     .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
     .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
     .venv\Scripts\python -m pytest -q                   # testler
@@ -64,6 +66,8 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
 | `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
+| `landing/faults.py`, `landing/fdir.py`, `fault_analysis.py` | Arıza enjeksiyonu, FDIR, arıza analizi |
+| `landing/parallel.py` | Ortak süreç havuzu (tek iş parçacıklı BLAS; bkz. aşağıdaki not) |
 | `landing/external.py`, `hil.py` | Harici kontrolcü köprüsü (SIL süreci veya ESP32 seri port) |
 | `firmware/` | ESP32 yazılımı (PlatformIO) ve C++ kontrolcü — [kurulum](firmware/README.md) |
 | `sil/` | Aynı C++ kontrolcünün bilgisayar için derlenen sürümü |
@@ -161,6 +165,18 @@ gimbal gecikmesi, RCS torku ve iki eksenli itki ekseni kayması (±0.5°, yön
 rastgele) saptırılır; ~%30 senaryoda GNSS kesilir; kontrolcü sensörler + EKF ile
 çalışır. 2D'den farklı olarak her yöntem **aynı senaryolarda nominal parametrelerle
 de** çalıştırılır; böylece model belirsizliğinin etkisi rüzgârdan ayrılır.
+
+**13. Arıza toleransı (FDIR).** Uçuşun ortasında tek bir arıza başlar ve inişe
+kadar sürer: itki kaybı, GNSS konum sıçraması (sahte sinyal / alıcı hatası),
+ivmeölçer sapması değişimi veya altimetre sabit hatası. Kontrolcü arızadan
+habersizdir. Tespit, Kalman filtresinin zaten hesapladığı inovasyonlarla yapılır:
+- **Kapı (gating):** ölçüm, tahmine göre olasılık dışıysa (NIS > ki-kare eşiği)
+  filtreye uygulanmadan reddedilir; arka arkaya retler sensörü dışlar. Bozuk ölçüm
+  filtreye hiç girmediği için kestirim temiz kalır ve suçlu sensör bellidir.
+  GNSS konumu ve altimetre için.
+- **CUSUM:** küçük ama kalıcı kaymalar için. GNSS hız inovasyonları sürekli aynı
+  işaretliyse ivmeölçer sapması değişmiştir. IMU dışlanamaz; bunun yerine sapma
+  durumunun kovaryansı büyütülür ve filtre yeni sapmayı yeniden öğrenir.
 
 ## Sonuçlar
 
@@ -298,8 +314,48 @@ ama saptırılmamış parametreler ve GNSS kesintisi olmadan elde edildi.
 - PID'de "RCS torku" dilimindeki +9 puan gibi ters yönlü farklar gürültü düzeyinde
   (dilim başına ~67 senaryo).
 
+### Arıza toleransı (FDIR, arıza türü başına 100 senaryo)
+
+`python fault_analysis.py` ile yeniden üretilebilir; ayrıntılar [ariza.md](ariza.md).
+Güdüm rüzgâr kestirimli PID ve G-FOLD.
+
+| Arıza | PID: FDIR yok → FDIR | G-FOLD: FDIR yok → FDIR |
+|---|---|---|
+| arıza yok | %87 → %87 | %99 → %99 |
+| itki kaybı (%10–25) | %87 → %87 | %94 → %94 |
+| GNSS konum sıçraması (20–60 m) | %32 → **%87** | %29 → **%99** |
+| ivmeölçer sapması (0.3–1.0 m/s²) | %46 → **%86** | %58 → **%99** |
+| altimetre sapması (±10–30 m) | %67 → **%87** | %55 → **%99** |
+
+![Arıza toleransı](ariza.png)
+
+| Arıza | Tespit | Doğru sensör | Medyan gecikme | En kötü |
+|---|---|---|---|---|
+| GNSS konum sıçraması | %100 | %100 | 0.25 s | 0.30 s |
+| ivmeölçer sapması | %100 | %100 | 0.83 s | 1.49 s |
+| altimetre sapması | %100 | %100 | 0.20 s | 0.20 s |
+
+- FDIR ile üç sensör arızasında başarı, **arızasız düzeye geri dönüyor**
+  (eşleştirilmiş testlerde p ≤ 0.001). Örneğin G-FOLD'da GNSS sıçramasında 70
+  senaryo düzeldi, hiçbiri bozulmadı.
+- **Yanlış alarm yok:** 100 arızasız ve 200 saçılım (model belirsizliği + GNSS
+  kesintisi) senaryosunda hiç alarm çıkmadı.
+- **İtki kaybı tespit edilmiyor ve gerekmiyor da:** %10–25 itki kaybını mevcut
+  geri besleme ve plandaki %20 itki payı karşılıyor. Yine de G-FOLD'u %99'dan %94'e
+  düşürüyor; itki verimini kestirip plana beslemek bir sonraki adım olabilir.
+- PID'de altimetre arızasında 6 senaryo FDIR ile bozuldu (26 düzeldi). Toplam
+  başarı arızasız düzeyde (%87); bu senaryolar sapmalı altimetreyle şans eseri
+  iniyordu.
+
+> **Paralel çalıştırma notu.** numpy/scipy'nin OpenBLAS'ı her süreçte çekirdek
+> sayısı kadar iş parçacığı için bellek ayırır (20 çekirdekte süreç başına
+> ~3.7 GB, 18 süreçte ~67 GB). Paralel betikler `landing.parallel.make_pool()`
+> kullanır; işçiler tek iş parçacığıyla başlar (süreç başına ~100 MB).
+
 ## Sonraki adımlar
 
+- **İtki verimi kestirimi:** itki kaybını ivmeölçerden kestirip G-FOLD'un itki
+  sınırına beslemek (FDIR'in kapsamadığı tek arıza).
 - **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak
   (rüzgâr ile tutum/ivmeölçer sapması arasındaki ilişki de kestirilir).
 - **Kalan başarısızlıklar:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin

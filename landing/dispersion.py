@@ -60,7 +60,8 @@ def sample_case(i: int, seed: int = 777, gnss_outage_prob: float = 0.3):
     return devs, p, init, wind, outage
 
 
-def run_dispersion(make_controller, n: int = 200, verbose: bool = False):
+def run_dispersion(make_controller, n: int = 200, verbose: bool = False,
+                   estimator: str = "kalman"):
     """make_controller(nominal_params) -> controller. Gerçek fizik saptırılmış
     parametrelerle çalışır."""
     rows = []
@@ -70,8 +71,9 @@ def run_dispersion(make_controller, n: int = 200, verbose: bool = False):
         r = simulate(RocketState(fuel=p_true.fuel_mass, **init), p_true,
                      controller=make_controller(NOMINAL),
                      wind=Wind(mean=wm, gust=gust, rng=random.Random(i)),
-                     estimator="kalman", noise=1.0, seed=i, gnss_outage=outage)
+                     estimator=estimator, noise=1.0, seed=i, gnss_outage=outage)
         rows.append(dict(devs, success=r.success, reasons=r.reasons,
+                         fdir_events=r.log["fdir_events"],
                          wind=abs(wm), gust=gust, gnss_outage=outage is not None,
                          miss=abs(r.final.x)))
         if verbose and (i + 1) % 25 == 0:

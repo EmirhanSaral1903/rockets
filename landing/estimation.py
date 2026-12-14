@@ -12,6 +12,7 @@ Kestiriciler:
     RawEstimator     : en son gelen ham ölçümleri doğrudan kullanır
     KalmanEstimator  : IMU ile tahmin + GNSS/altimetre/tutum ile düzeltme,
                        ayrıca ivmeölçerden yatay rüzgâr kestirimi
+                       (fdir=True / estimator="fdir": arıza tespiti ve toparlanma)
 
 Rüzgâr kestirimi:
     Roketin rüzgârı doğrudan ölçen bir sensörü yoktur, ama ivmeölçer toplam
@@ -42,10 +43,12 @@ class Measurements:
 
 class Sensors:
     def __init__(self, noise: float = 1.0, rng: random.Random = None,
-                 gnss_outage: tuple = None, dt: float = 0.01):
+                 gnss_outage: tuple = None, dt: float = 0.01, fault=None):
         """gnss_outage: (başlangıç, bitiş) saniye — bu aralıkta GNSS ölçümü gelmez
-        (karıştırma/jamming veya anten sorunu senaryosu)."""
+        (karıştırma/jamming veya anten sorunu senaryosu).
+        fault: landing.faults.Fault — sensör arızası (gnss_jump, acc_bias, alt_bias)."""
         self.n = noise
+        self.fault = fault
         self.gnss_outage, self.dt = gnss_outage, dt
         self.rng = rng or random.Random()
         g = self.rng.gauss
@@ -70,6 +73,14 @@ class Sensors:
             m.att = s.theta + g(0, math.radians(0.3) * n)
         if self.k % 5 == 0 and s.y < 300:
             m.alt = s.y + g(0, 0.2 * n)
+        f = self.fault
+        if f is not None and f.active(t):
+            if f.kind == "gnss_jump" and m.gnss_pos:
+                m.gnss_pos = (m.gnss_pos[0] + f.value[0], m.gnss_pos[1] + f.value[1])
+            elif f.kind == "acc_bias":
+                m.acc = (m.acc[0] + f.value[0], m.acc[1] + f.value[1])
+            elif f.kind == "alt_bias" and m.alt is not None:
+                m.alt += f.value
         return m
 
 
@@ -185,9 +196,16 @@ class WindKF:
 
 class KalmanEstimator:
     def __init__(self, init: RocketState, noise: float = 1.0,
-                 params: RocketParams = None):
+                 params: RocketParams = None, fdir: bool = False):
+        """fdir=True: inovasyon testleriyle arıza tespiti ve toparlanma
+        (landing/fdir.py)."""
         n = max(noise, 1e-3)
         self.n = n
+        if fdir:
+            from .fdir import FaultMonitor
+            self.fdir = FaultMonitor()
+        else:
+            self.fdir = None
         self.wind = WindKF(params or RocketParams())
         self.kx = _AxisKF(init.x, init.vx, 0.05 * n, 0.1 * n)
         self.ky = _AxisKF(init.y, init.vy, 0.05 * n, 0.1 * n)
@@ -210,13 +228,37 @@ class KalmanEstimator:
         P[1][1] += 1e-10 * dt
         self.Pa = P
 
+        mon = self.fdir
+        if mon is not None:
+            mon.t += dt
         if meas.gnss_pos:
-            self.kx.correct(meas.gnss_pos[0], 0, 1.5 * n)
-            self.ky.correct(meas.gnss_pos[1], 0, 1.5 * n)
-            self.kx.correct(meas.gnss_vel[0], 1, 0.1 * n)
-            self.ky.correct(meas.gnss_vel[1], 1, 0.1 * n)
+            rp, rv = (1.5 * n) ** 2, (0.1 * n) ** 2
+            use_pos = True
+            if mon is not None:
+                use_pos = mon.check_gnss_pos(
+                    (meas.gnss_pos[0] - self.kx.x[0], meas.gnss_pos[1] - self.ky.x[0]),
+                    (self.kx.P[0][0] + rp, self.ky.P[0][0] + rp))
+            if use_pos:
+                self.kx.correct(meas.gnss_pos[0], 0, 1.5 * n)
+                self.ky.correct(meas.gnss_pos[1], 0, 1.5 * n)
+            for kf, z, axis in ((self.kx, meas.gnss_vel[0], "x"),
+                                (self.ky, meas.gnss_vel[1], "y")):
+                if mon is not None:
+                    zn = (z - kf.x[1]) / math.sqrt(kf.P[1][1] + rv)
+                    if mon.cusum_vel(axis, zn):
+                        # Toparlanma: sapmayı yeniden öğren (kovaryans şişirme)
+                        kf.P[2][2] = max(kf.P[2][2], mon.cfg.bias_reset_sigma ** 2)
+                        kf.P[1][1] += 0.5 ** 2
+                        if axis == "x":
+                            self.wind.P = max(self.wind.P, 5.0 ** 2)
+                kf.correct(z, 1, 0.1 * n)
         if meas.alt is not None:
-            self.ky.correct(meas.alt, 0, 0.2 * n)
+            use_alt = True
+            if mon is not None:
+                use_alt = mon.check_alt(meas.alt - self.ky.x[0],
+                                        self.ky.P[0][0] + (0.2 * n) ** 2)
+            if use_alt:
+                self.ky.correct(meas.alt, 0, 0.2 * n)
         if meas.att is not None:
             _scalar_correct(self.att, self.Pa, meas.att, 0, math.radians(0.3 * n) ** 2)
 
@@ -237,4 +279,6 @@ def make_estimator(kind: str, init: RocketState, noise: float,
         return RawEstimator(init)
     if kind == "kalman":
         return KalmanEstimator(init, noise, params)
+    if kind == "fdir":
+        return KalmanEstimator(init, noise, params, fdir=True)
     raise ValueError(f"bilinmeyen kestirici: {kind}")

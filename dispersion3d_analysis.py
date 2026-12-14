@@ -13,16 +13,16 @@ Tüm koşularda kontrolcü sensörler + hata-durumlu EKF ile çalışır.
 
 import argparse
 import math
-import os
 import sys
 import time
 import warnings
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
 
 warnings.filterwarnings("ignore")
 
 import numpy as np
+
+from landing.parallel import default_workers, make_pool
 
 METHODS = ["PID", "PID + rüzgâr kest.", "G-FOLD", "G-FOLD + rüzgâr kest."]
 
@@ -65,7 +65,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=200)
-    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--workers", type=int, default=default_workers())
     args = ap.parse_args()
 
     from dispersion_analysis import dumbbell, label
@@ -76,7 +76,7 @@ def main():
             for m in METHODS for d in (False, True) for a in range(0, args.n, chunk)]
     res = {(m, d): [None] * args.n for m in METHODS for d in (False, True)}
     t0 = time.time()
-    with ProcessPoolExecutor(args.workers) as ex:
+    with make_pool(args.workers) as ex:
         for k, (name, d, out) in enumerate(ex.map(job, jobs), 1):
             for i, row in out:
                 res[(name, d)][i] = row

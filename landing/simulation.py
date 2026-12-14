@@ -56,14 +56,18 @@ def simulate(init: RocketState, params: RocketParams = None,
              controller: LandingController = None, wind: Wind = None,
              dt: float = 0.01, t_max: float = 120.0, noise: float = 1.0,
              estimator: str = "kalman", seed: int = 0,
-             gnss_outage: tuple = None) -> Result:
-    """estimator: "perfect" (gerçek durum), "raw" (ham sensör), "kalman".
+             gnss_outage: tuple = None, fault=None) -> Result:
+    """estimator: "perfect" (gerçek durum), "raw" (ham sensör), "kalman",
+    "fdir" (Kalman + arıza tespiti ve toparlanma).
+    fault: landing.faults.Fault — uçuş sırasında başlayan arıza.
     noise: sensör gürültüsü çarpanı (1.0 = tipik sensör)."""
     rng = random.Random(seed)
     params = params or RocketParams()
     controller = controller or LandingController(params)
     wind = wind or Wind(rng=rng)
-    sensors = Sensors(noise, random.Random(seed + 10_000), gnss_outage, dt)
+    sensors = Sensors(noise, random.Random(seed + 10_000), gnss_outage, dt, fault)
+    from .faults import faulty_params
+    p_fault = faulty_params(params, fault)
     # Kestirici, aracın bildiği (nominal) modeli kullanır — gerçek modeli değil
     est = make_estimator(estimator if noise > 0 else "perfect", init, noise,
                          getattr(controller, "p", params))
@@ -93,7 +97,8 @@ def simulate(init: RocketState, params: RocketParams = None,
                      ("vy_est", s_est.vy), ("theta_est", s_est.theta)):
             log[k].append(v)
 
-        n = step(s, u.throttle, u.gimbal, w, dt, params)
+        p_now = p_fault if fault is not None and fault.active(t) else params
+        n = step(s, u.throttle, u.gimbal, w, dt, p_now)
         acc = ((n.vx - s.vx) / dt, (n.vy - s.vy) / dt)
         s = n
         t += dt
@@ -102,6 +107,9 @@ def simulate(init: RocketState, params: RocketParams = None,
             break
 
     log = {k: np.array(v) for k, v in log.items()}
+    mon = getattr(est, "fdir", None)
+    log["fdir_events"] = list(mon.events) if mon is not None else []
+    log["fdir_first_alt"] = mon.first_alt_t if mon is not None else None
     if s.y > 0:
         return Result(False, ["süre doldu, yere inemedi"], log, s)
     ok, reasons = evaluate(s)

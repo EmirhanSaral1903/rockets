@@ -29,7 +29,11 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
 14. **3D saçılım analizi** (`landing3d/dispersion3d.py`, `dispersion3d_analysis.py`, paralel
     ~8 dk → `dispersiyon3d.*`). Aynı senaryolar nominal + saçılım: parametre/GNSS etkisi
     anlamsız (p ≥ 0.38). Saçılım altında PID %85.5 → %92.5 (kestirimle, p 0.001),
-    G-FOLD %95.5 → %97 (anlamsız; ıskalama ve yakıt iyi). Testler: 32.
+    G-FOLD %95.5 → %97 (anlamsız; ıskalama ve yakıt iyi).
+15. **FDIR (2D)**: `landing/faults.py` (arıza enjeksiyonu), `landing/fdir.py` (NIS kapısı +
+    CUSUM), `simulate(estimator="fdir", fault=...)`. GNSS sıçraması / ivmeölçer / altimetre:
+    G-FOLD %29/%58/%55 → %99, %100 tespit, yanlış alarm 0. İtki kaybı tespit edilmez.
+    `fault_analysis.py` (~4 dk) → `ariza.*`. Testler: 37.
 
 ## Dosya yapısı
 
@@ -45,13 +49,15 @@ landing/            2D çekirdek
   dispersion.py       saçılım analizi
   external.py         SIL/HIL kontrolcü köprüsü
   visualize.py        2D animasyon ve grafikler
+  faults.py, fdir.py   arıza enjeksiyonu, FDIR (inovasyon testleri)
+  parallel.py         ortak süreç havuzu (make_pool, tek iş parçacıklı BLAS)
 landing3d/          3D: rocket3d, control3d, sim3d, viz3d, estimation3d (ES-EKF)
 firmware/           ESP32 (PlatformIO); lib/landing_ctrl = C++ kontrolcü + protokol
 sil/                aynı C++ kontrolcünün bilgisayar sürümü
 tests/              pytest
 models/             best_model.zip (BC+PPO), bc_only.zip (BC); diğerleri gitignore'da
-main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, hil.py, train_rl.py
-RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*
+main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, fault_analysis.py, hil.py, train_rl.py
+RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*, ariza.*
 ```
 
 ## Çalışma notları
@@ -60,6 +66,10 @@ RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzg
 - SIL için `g++` gerekir (MSYS2 UCRT64 kurulu).
 - `compare.py` ~25 dk, `dispersion_analysis.py` ~10 dk, RL eğitimi ~15 dk sürer → arka planda çalıştır.
 - Yeni özellikten sonra: `python -m pytest -q`, sonra README/RAPOR'daki sayıları güncelle.
+- **Paralel betiklerde `ProcessPoolExecutor`'ı doğrudan kullanma; `landing.parallel.make_pool()`
+  kullan.** Aksi hâlde OpenBLAS her süreçte çekirdek sayısı kadar iş parçacığı için bellek
+  ayırır (süreç başına ~3.7 GB, 18 süreçte ~67 GB). `make_pool` işçileri tek iş parçacığıyla
+  başlatır (süreç başına ~100 MB).
 - Sonuçları raporlarken dürüst ol: istatistiksel gürültü düzeyindeki farkları "iyileşme" diye sunma.
 
 ## Sıradaki adım
@@ -68,5 +78,6 @@ Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılı
 `firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
 
 Rüzgâr kestirimi (2D + 3D) ve 3D EKF tamamlandı. Öneriler:
-1. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).
-2. Yakıt / itki payına göre iniş kararı, çok güçlü esintiler için iptal mantığı.
+1. İtki verimi kestirimi → G-FOLD itki sınırı (FDIR'in kapsamadığı arıza).
+2. FDIR'i 3D'ye taşımak; yavaş kayan GNSS sahte sinyali, çoklu arıza.
+3. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).

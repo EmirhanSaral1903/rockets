@@ -27,7 +27,11 @@ taşınmış; güçlü rüzgâr senaryolarında 3D G-FOLD %85'ten %95'e, 3D PID 
 %81'e çıkmıştır. 3D saçılım analizinde (200 senaryo) model belirsizliği ve
 GNSS kesintisinin başarıya ölçülebilir etkisi bulunmamış, baskın etkenin yine
 rüzgâr olduğu doğrulanmıştır; G-FOLD + rüzgâr kestirimi saçılım altında %97
-başarı göstermiştir.
+başarı göstermiştir. Son olarak Kalman inovasyonlarına dayanan bir arıza
+tespit, ayırma ve toparlanma (FDIR) katmanı eklenmiştir. GNSS konum sıçraması,
+ivmeölçer sapması ve altimetre hatası %100 oranında, doğru sensörle ve en geç
+1.5 s içinde tespit edilmiş, başarı arızasız düzeye (G-FOLD %99) geri
+dönmüştür; arızasız ve saçılım senaryolarında yanlış alarm görülmemiştir.
 
 ## 1. Problem
 
@@ -168,6 +172,25 @@ olarak her yöntem aynı senaryolarda (aynı başlangıç ve rüzgâr) bir de no
 parametrelerle ve GNSS kesintisi olmadan çalıştırılmıştır; böylece model
 belirsizliğinin etkisi eşleştirilmiş testle rüzgârdan ayrılabilir. 4 yöntem ×
 2 mod × 200 senaryo = 1600 simülasyon paralel olarak ~8 dakikada çalışır.
+
+**3.12 Arıza tespiti, ayırma ve toparlanma (FDIR).** Uçuş sırasında başlayan dört
+arıza modellenmiştir: itki kaybı (%10–25), GNSS konum sıçraması (20–60 m),
+ivmeölçer sapma değişimi (0.3–1.0 m/s²) ve altimetre sabit hatası (±10–30 m).
+Tespit, Kalman filtresinin inovasyon istatistiklerine dayanır; sağlıklı bir
+filtrede normalize inovasyon `ν/√S` sıfır ortalamalı ve birim varyanslıdır
+(bu, arızasız uçuşlarda ölçülerek doğrulanmıştır):
+- *Kapı testi:* `NIS = νᵀS⁻¹ν` GNSS konumu için 25'i (2 sd., p ≈ 4·10⁻⁶),
+  altimetre için 16'yı (1 sd., p ≈ 6·10⁻⁵) aşarsa ölçüm filtreye uygulanmadan
+  reddedilir. GNSS için 3, altimetre için 5 ardışık ret sensörü kalıcı olarak
+  dışlar. Bozuk ölçüm filtreye girmeden reddedildiği için kestirim bozulmaz ve
+  ayırma kendiliğinden yapılır: tahminle çelişen sensör suçludur.
+- *CUSUM:* ivmeölçer sapmasındaki küçük bir değişim tek tek ölçümlerde kapıdan
+  geçer, ancak GNSS hız inovasyonları sürekli aynı işaretli olur (gözlenen
+  kayma ≈ −3σ). İki taraflı CUSUM (`k = 1σ`, `h = 12`) bunu yakalar. Tek IMU
+  dışlanamayacağı için toparlanma, sapma durumunun kovaryansını büyütmek
+  (0.6 m/s²) ve rüzgâr filtresini sıfırlamaktır; filtre yeni sapmayı yeniden
+  öğrenir.
+Kontrolcü ve güdüm değiştirilmemiştir; toparlanma tamamen kestirim katmanındadır.
 
 ## 4. Sonuçlar
 
@@ -337,6 +360,38 @@ Bulgular:
   ıskalamadır; diğerleri temas hızı, eğim ve yakıt bitmesidir. Rüzgârla
   sürüklenme büyük ölçüde çözülmüş, kalan sınır itki ve yakıt payıdır.
 
+**4.9 Arıza toleransı** (arıza türü başına 100 senaryo, rüzgâr kestirimli güdüm):
+
+| Arıza | PID: FDIR yok → FDIR | G-FOLD: FDIR yok → FDIR |
+|---|---|---|
+| arıza yok | %87 → %87 | %99 → %99 |
+| itki kaybı (%10–25) | %87 → %87 | %94 → %94 |
+| GNSS konum sıçraması (20–60 m) | %32 → **%87** | %29 → **%99** |
+| ivmeölçer sapması (0.3–1.0 m/s²) | %46 → **%86** | %58 → **%99** |
+| altimetre sapması (±10–30 m) | %67 → **%87** | %55 → **%99** |
+
+![Arıza toleransı](ariza.png)
+
+| Arıza | Tespit | Doğru sensör | Medyan gecikme | En kötü |
+|---|---|---|---|---|
+| GNSS konum sıçraması | %100 | %100 | 0.25 s | 0.30 s |
+| ivmeölçer sapması | %100 | %100 | 0.83 s | 1.49 s |
+| altimetre sapması | %100 | %100 | 0.20 s | 0.20 s |
+
+Gecikme arıza başlangıcından ilk alarma kadardır; altimetrede altimetrenin ilk
+ölçümünden (300 m altı) itibaren ölçülür.
+
+- Üç sensör arızasında FDIR başarıyı arızasız düzeye geri getirmiştir (eşleştirilmiş
+  testlerde p ≤ 0.001; G-FOLD'da GNSS sıçramasında 70 düzelen, 0 bozulan).
+- 100 arızasız ve 200 saçılım (model belirsizliği + GNSS kesintisi) senaryosunda
+  hiç yanlış alarm oluşmamıştır; FDIR, arıza yokken sonucu hiçbir senaryoda
+  değiştirmemiştir.
+- İtki kaybı tespit edilmemiştir; mevcut geri besleme ve plandaki itki payı
+  başarıyı PID'de korur, G-FOLD'da %99'dan %94'e düşürür.
+- PID'de altimetre arızasında FDIR 26 senaryoyu düzeltmiş, 6'sını bozmuştur;
+  toplam başarı arızasız düzeydedir (%87). Bozulan senaryolar sapmalı
+  altimetreyle tesadüfen başarılı olan senaryolardır.
+
 ## 5. Mühendislik dersleri
 
 Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunları ve
@@ -412,12 +467,30 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
     ayrılamıyordu. 3D'de aynı senaryolar nominal parametrelerle de koşturuldu ve
     model belirsizliğinin etkisinin ölçülemeyecek kadar küçük olduğu gösterildi.
 
+11. **Filtre zaten bir arıza dedektörüdür.** Kalman filtresi her ölçümden önce
+    ne beklediğini ve bundan ne kadar emin olduğunu bilir. Bu bilgiyle yeni bir
+    sensör ya da model eklemeden üç arıza türü tespit edildi. Ön koşul, filtrenin
+    tutarlı (kovaryansın gerçek hatayı yansıtması) olmasıdır; bu yüzden eşikler
+    seçilmeden önce arızasız uçuşlarda normalize inovasyonların birim varyanslı
+    olduğu ölçüldü. Ayrıca yanlış alarm oranı da bir başarı ölçütü olarak
+    raporlandı; hiç yanlış alarm vermeyen ama arızayı geç bulan bir dedektör ile
+    çok erken ama sık yanlış alarm veren bir dedektör farklı sistemlerdir.
+
+12. **Kaynak tüketimini de ölç.** Paralel analizler ilk çalıştırıldığında 18 işçi
+    süreç toplam ~67 GB bellek kullandı. Neden, numpy/scipy'nin OpenBLAS'ının her
+    süreçte 20 çekirdek için iş parçacığı belleği ayırmasıydı (süreç başına
+    ~3.7 GB). Tek iş parçacığıyla süreç başına ~100 MB'a indi; çözüm tüm paralel
+    betiklerin kullandığı ortak bir modüle (`landing/parallel.py`) taşındı.
+
 ## 6. Sınırlamalar
 
 - Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
 - 3D'de rüzgâr ayrı bir filtreyle kestirilir; EKF durumuna katılmamıştır.
 - 3D saçılım analizinde yeniden planlama süresi, sensör gecikmesi ve aktüatör
   arızaları saptırılmamıştır.
+- FDIR yalnızca 2D'dedir ve her uçuşta tek bir arıza varsayar; aynı anda birden
+  fazla arıza veya yavaş kayan (rampa) GNSS sahte sinyali test edilmemiştir.
+- İtki kaybı tespit edilmez; aktüatör arızaları (gimbal takılması) modellenmemiştir.
 - Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
   hâlini kullanır; dikey rüzgâr ve rüzgâr kayması (yükseklikle değişim) yoktur.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
@@ -427,6 +500,8 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 
 ## 7. Sonraki adımlar
 
+- İtki verimini ivmeölçerden kestirip G-FOLD'un itki sınırına beslemek.
+- FDIR'i 3D EKF'ye taşımak; yavaş kayan GNSS sahte sinyali ve çoklu arıza.
 - Kalan başarısızlıklar için yakıt / itki payını hesaba katan iniş kararı
   (ör. yakıt tahminine göre plan süresini kısaltma veya iptal).
 - Çok güçlü esintiler için iniş penceresi / iptal mantığı.
