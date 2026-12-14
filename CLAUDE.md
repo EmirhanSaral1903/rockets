@@ -35,6 +35,8 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
     G-FOLD %29/%58/%55 → %99, %100 tespit, yanlış alarm 0. İtki kaybı: `ThrustKF` ile
     yalnızca TANI (%98 tespit). Kontrol uyarlaması denendi, işe yaramadı (yakıt sınırı) —
     tekrar deneme. `fault_analysis.py` (~4 dk) → `ariza.*`. Testler: 39.
+16. **Demo + README**: `demo_fault.py` → `ariza_demo.gif` (senaryo 26, GNSS sıçraması, FDIR
+    kapalı/açık yan yana). README başta "Öne çıkanlar" tablosu + demo; yöntem ayrıntısı RAPOR'da.
 
 ## Dosya yapısı
 
@@ -57,8 +59,8 @@ firmware/           ESP32 (PlatformIO); lib/landing_ctrl = C++ kontrolcü + prot
 sil/                aynı C++ kontrolcünün bilgisayar sürümü
 tests/              pytest
 models/             best_model.zip (BC+PPO), bc_only.zip (BC); diğerleri gitignore'da
-main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, fault_analysis.py, hil.py, train_rl.py
-RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*, ariza.*
+main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, fault_analysis.py, demo_fault.py, hil.py, train_rl.py
+RAPOR.md, README.md, ariza_demo.gif, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*, ariza.*
 ```
 
 ## Çalışma notları

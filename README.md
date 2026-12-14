@@ -13,6 +13,30 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 
 <img src="inis.gif" width="400" alt="2D iniş animasyonu"> <img src="inis3d.gif" width="400" alt="3D iniş animasyonu">
 
+## Öne çıkanlar
+
+| | Sonuç |
+|---|---|
+| Yakıt-optimal güdüm (G-FOLD) | 2D %100, 3D sensörler + EKF ile %100 (PID: %87 / %82) |
+| Rüzgâr kestirimi | 3D güçlü rüzgârda G-FOLD **%85 → %95** (p = 0.013), PID %64 → %81 |
+| Model belirsizliği + GNSS kesintisi (3D) | Etkisi anlamsız (p ≥ 0.38); EKF kesintiyi IMU ile köprülüyor |
+| Arıza toleransı (FDIR) | GNSS sıçraması / ivmeölçer / altimetre arızasında G-FOLD %29 / %58 / %55 → **%99** |
+| FDIR güvenilirliği | Sensör arızalarında tespit %100, doğru sensör %100, medyan gecikme 0.2–0.8 s, **yanlış alarm 0** |
+| Öğrenme | G-FOLD'u taklit eden + PPO ile ince ayarlanan ağ: %92 başarı, ~%20 daha az yakıt |
+
+Bütün karşılaştırmalar aynı senaryolar üzerinde eşleştirilmiştir; istatistiksel
+olarak anlamsız farklar aşağıda ayrıca belirtilir.
+
+### Demo: uçuş ortasında GNSS sahte sinyali
+
+Aynı senaryo, aynı rüzgâr. t = 16.9 s'de GNSS konumu 56 m kayıyor. Turuncu halka
+roketin kendini sandığı konum. Solda filtre sahte konuma inanıyor, roket "düzeltme"
+yapıp platformu 37 m ıskalıyor. Sağda FDIR sıçramayı 0.21 s'de yakalıyor, GNSS
+konumunu dışlıyor; roket IMU ve altimetreyle 2.3 m'den iniyor.
+(`python demo_fault.py`)
+
+<img src="ariza_demo.gif" width="800" alt="FDIR kapalı ve açık yan yana arızalı iniş">
+
 ## Kurulum
 
     py -3.12 -m venv .venv
@@ -37,6 +61,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python wind_analysis.py               # rüzgâr kestiriminin etkisi (~20 dk)
     .venv\Scripts\python dispersion3d_analysis.py       # 3D saçılım analizi (paralel, ~8 dk)
     .venv\Scripts\python fault_analysis.py              # arıza toleransı / FDIR (paralel, ~4 dk)
+    .venv\Scripts\python demo_fault.py                  # FDIR kapalı/açık yan yana GIF
     .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
     .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
     .venv\Scripts\python -m pytest -q                   # testler
@@ -67,119 +92,37 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
 | `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
 | `landing/faults.py`, `landing/fdir.py`, `fault_analysis.py` | Arıza enjeksiyonu, FDIR, arıza analizi |
+| `demo_fault.py` | Arızalı iniş demosu (FDIR kapalı / açık, `ariza_demo.gif`) |
 | `landing/parallel.py` | Ortak süreç havuzu (tek iş parçacıklı BLAS; bkz. aşağıdaki not) |
 | `landing/external.py`, `hil.py` | Harici kontrolcü köprüsü (SIL süreci veya ESP32 seri port) |
 | `firmware/` | ESP32 yazılımı (PlatformIO) ve C++ kontrolcü — [kurulum](firmware/README.md) |
 | `sil/` | Aynı C++ kontrolcünün bilgisayar için derlenen sürümü |
 | `tests/` | Fizik, kestirim, güdüm ve SIL testleri (GitHub Actions'ta otomatik çalışır) |
 
-## Yöntemler ve öğrenilenler
+## Yöntemler (özet)
 
-**1. PID güdüm.** Yükseklikten bir dikey hız profili (`v = -sqrt(2·a·h)`),
-konumdan bir yatay hız referansı üretir. Profilin gerektirdiği frenleme ivmesi
-ileri besleme (feedforward) olarak eklenmeden roket yere 7 m/s ile çarpıyordu.
-Yatay döngüde integral kazancı fazla olduğunda roket platform üstünde salınıyordu.
+Her adımın ayrıntısı, denenen ama işe yaramayan yollar ve öğrenilenler
+[RAPOR.md](RAPOR.md)'de.
 
-**2. Kalman filtresi.** IMU (100 Hz) ile tahmin, GNSS (10 Hz), radar altimetre ve
-tutum referansı ile düzeltme; ivmeölçer ve jiroskop sapmaları da kestirilir.
-Kestirim hatası ham sensöre göre ~8 kat küçüktür (konum 1.4 m → 0.17 m, açı
-0.34° → 0.06°). Ham sensörde yükseklik hatası yüksek hızda 10 m'ye çıkar:
-GNSS 0.1 s'de bir gelir ve bu sürede roket 12 m düşer — **gecikme de bir hatadır**.
-Bu senaryoda PID kazançları düşük olduğundan başarı oranına etkisi küçük kalır;
-filtrenin değeri `main.py` ile üretilen `*_kestirim.png` grafiklerinde görülür.
+| Katman | Yöntem | Not |
+|---|---|---|
+| Güdüm | **PID** | Yükseklikten dikey hız profili + frenleme ileri beslemesi |
+| Güdüm | **G-FOLD** | Kayıpsız konveksleştirme (Açıkmeşe & Ploen), SOCP ~8 ms, her saniye yeniden plan |
+| Güdüm | **RL (PPO)** | Sıfırdan %11; G-FOLD taklidi (BC) %94; BC + PPO %92 ama ~%20 daha az yakıt |
+| Kestirim | **Kalman filtresi** (2D) | IMU 100 Hz + GNSS + altimetre; ham sensöre göre ~8 kat küçük hata |
+| Kestirim | **Hata-durumlu EKF** (3D, 15 durum) | Kuaterniyon nominal durumda, filtre küçük dönme hatasını kestirir |
+| Kestirim | **Rüzgâr EKF** (2D/3D) | İvmeölçer − bilinen itki = aerodinamik kuvvet → sürükleme modeli tersine çevrilir |
+| Güdüme rüzgâr | G-FOLD'a doğrusal sürükleme `a = −k(v − w)` (konveks kalır), PID'e ileri besleme | |
+| FDIR | **NIS kapısı** (GNSS, altimetre), **CUSUM** (ivmeölçer sapması), itki verimi (yalnızca tanı) | Bozuk ölçüm filtreye hiç girmez |
+| Doğrulama | Monte Carlo, saçılım analizi, eşleştirilmiş McNemar testi, SIL (C++ = Python, 20/20) | |
 
-**3. Aerodinamik-farkında tahsis.** Hızlı düşen bir roket yatırıldığında gövdeye
-çarpan hava, itkinin yanal bileşenine ters kuvvet uygular. Tahsis katmanı her
-aday eğim için itki + sürüklemeyi hesaplayıp istenen ivmeye en yakın olanı seçer.
-
-**4. G-FOLD (yakıt-optimal güdüm).** Açıkmeşe & Ploen'in kayıpsız konveksleştirme
-yöntemiyle, minimum itki sınırı gibi konveks olmayan kısıtlar içeren problem bir
-SOCP'ye dönüştürülür ve ~8 ms'de global optimum bulunur. Her saniye yeniden
-planlanır. Öğrenilenler:
-- Plan platformun kendisini hedeflerse terminal faza devir çok geç olur; plan
-  100 m yukarıdaki bir noktayı hedefler, son kısmı terminal PID yapar.
-- Devirde, takip kontrolcüsünün öğrendiği rüzgâr telafisi (integral) terminal
-  PID'e aktarılır; yoksa terminal faz rüzgârı sıfırdan öğrenmek zorunda kalır.
-- Yere yakın eğim sınırını çok erken daraltmak tüm yöntemlerin ortak darboğazıydı.
-
-**5. Pekiştirmeli öğrenme (PPO).** Ajan sadece güdüm katmanını öğrenir (her 0.1 s'de
-istenen ivmeyi seçer); tutum kontrolü diğer yöntemlerle aynıdır, karşılaştırma
-adildir. Ödül: platforma yaklaşma ve yavaşlama için potansiyel tabanlı
-şekillendirme + başarılı iniş ödülü + temas hatası cezası.
-- Sıfırdan PPO: %11. İlk denemede ajan havada asılı kalıp yakıtı bitirmeyi öğrendi.
-- **G-FOLD taklidi (behavior cloning):** uzmanın 400 inişi kaydedilip ağ gözetimli
-  öğrenmeyle eğitildi → **%94** (100 senaryo, Kalman ile). Değer ağı da uzman getirileriyle önceden eğitilir.
-- Taklit + PPO ince ayarı: ilk adımlarda başarı %90'dan %22'ye düştü (keşif ve
-  değer hataları öğrenileni bozdu), sonra toparlandı. 100 senaryoluk testte %92
-  başarı, ama G-FOLD'dan ~%20 daha az yakıt.
-
-**6. 3D (6 serbestlik derecesi).** Tutum kuaterniyonla tutulur, iki eksenli gimbal
-eğimi, soğuk gaz iticileri (RCS) roll dönüşünü kontrol eder. 2D'deki güdüm
-yöntemleri vektör hâline getirildi; G-FOLD planlayıcı aynı kodla 2D ve 3D çözer.
-
-**7. Saçılım analizi.** Gerçek roketin parametreleri nominalden rastgele saptırılır
-(kütle ±%5, itki ±%3, Isp ±%2, sürükleme ±%30, gimbal gecikmesi ±%60, itki ekseni
-kayması ±0.5°); kontrolcü nominal modeli kullanmaya devam eder. Senaryoların
-~%30'unda GNSS 2–6 s kesilir (karıştırma senaryosu). Her faktör için küçük ve büyük
-sapma dilimlerindeki başarı karşılaştırılır, en kritik parametre için başarısızlık
-sınırı taranır. PID %87 → %82, G-FOLD %100 → %94; baskın etken rüzgâr.
-
-**8. SIL / HIL.** PID kontrolcü C++'a taşındı (`float`, ESP32 FPU'su için). Aynı
-kaynak kod hem ESP32 yazılımına hem bilgisayar sürecine derlenir. SIL'de C++ ve
-Python kontrolcüleri 20/20 senaryoda aynı sonucu verir (maks. gaz kolu farkı
-3.5·10⁻⁵, tek duyarlıklı hesaplamadan); tur süresi 0.4 ms (100 Hz bütçesi 10 ms).
-ESP32 yazılımı hazır, ancak gerçek donanımda test edilmedi; proje yazılım
-(PC) tarafında devam ediyor.
-
-**9. Rüzgâr kestirimi → G-FOLD.** Saçılım analizi başarısızlıkların çoğunun güçlü
-rüzgârda olduğunu gösterdi: roket rüzgârı ancak integral terimiyle, geç fark
-ediyordu. Rüzgârı ölçen bir sensör yok, ama ivmeölçer toplam kuvveti ölçüyor ve
-itki biliniyor; fark aerodinamik kuvvettir. Sürükleme modeli tersine çevrilerek
-rüzgâr tek durumlu bir genişletilmiş Kalman filtresiyle kestirilir (nominal
-modelde hata ~1 m/s RMS, esintiler izlenebiliyor). Kestirim iki yere beslenir:
-- **G-FOLD:** yanal sürükleme bağıl hıza göre doğrusallaştırılıp
-  (`a_x = −k(v_x − w)`) plana eklenir; problem konveks kalır. Plan, rüzgâra karşı
-  koymak için gereken eğimi eğim sınırı içinde baştan ayırır.
-- **PID / terminal faz:** rüzgârın kuvveti ileri besleme ile telafi edilir.
-İtki ekseni kayması gibi modellenmemiş yanal kuvvetler de "eşdeğer rüzgâr"
-olarak kestirime girer; güdüm için istenen de zaten budur.
-
-![Rüzgâr kestirimi](ruzgar_kestirim.png)
-
-**10. 3D hata-durumlu EKF.** 3D'de kontrolcü önceden gerçek durumu görüyordu.
-Artık gövde eksenli IMU, GNSS, altimetre ve tutum referansı modellenir; 15 durumlu
-hata-durumlu EKF (konum, hız, 3 bileşenli tutum hatası, ivmeölçer ve jiroskop
-sapmaları) çalışır. Kuaterniyon nominal durumda tutulur, filtre yalnızca küçük
-dönme hatasını kestirir ve her düzeltmeden sonra kuaterniyona ekler — böylece
-kuaterniyon hep birim kalır ve kovaryans tekil olmaz. Kestirim hatası: konum
-~0.4 m (ham GNSS ~2.6 m), hız ~0.05 m/s, gövde ekseni ~0.07° (ham 0.3°).
-
-**11. 3D rüzgâr kestirimi.** 2D yöntemin iki yatay eksenli hâli: gövde eksenli
-ivmeölçerden bilinen itki çıkarılır, kalan 3 bileşenli aerodinamik ivmeden
-rüzgâr vektörü `(wx, wy)` 2 durumlu bir EKF ile kestirilir (hata ~0.7–1.1 m/s
-RMS, sapmasız). Kestirim 3D G-FOLD planına (yanal sürükleme, iki eksende) ve
-3D PID'e (ileri besleme) beslenir.
-
-**12. 3D saçılım analizi.** 2D analizin 3D karşılığı: kütle, itki, Isp, sürükleme,
-gimbal gecikmesi, RCS torku ve iki eksenli itki ekseni kayması (±0.5°, yön
-rastgele) saptırılır; ~%30 senaryoda GNSS kesilir; kontrolcü sensörler + EKF ile
-çalışır. 2D'den farklı olarak her yöntem **aynı senaryolarda nominal parametrelerle
-de** çalıştırılır; böylece model belirsizliğinin etkisi rüzgârdan ayrılır.
-
-**13. Arıza toleransı (FDIR).** Uçuşun ortasında tek bir arıza başlar ve inişe
-kadar sürer: itki kaybı, GNSS konum sıçraması (sahte sinyal / alıcı hatası),
-ivmeölçer sapması değişimi veya altimetre sabit hatası. Kontrolcü arızadan
-habersizdir. Tespit, Kalman filtresinin zaten hesapladığı inovasyonlarla yapılır:
-- **Kapı (gating):** ölçüm, tahmine göre olasılık dışıysa (NIS > ki-kare eşiği)
-  filtreye uygulanmadan reddedilir; arka arkaya retler sensörü dışlar. Bozuk ölçüm
-  filtreye hiç girmediği için kestirim temiz kalır ve suçlu sensör bellidir.
-  GNSS konumu ve altimetre için.
-- **CUSUM:** küçük ama kalıcı kaymalar için. GNSS hız inovasyonları sürekli aynı
-  işaretliyse ivmeölçer sapması değişmiştir. IMU dışlanamaz; bunun yerine sapma
-  durumunun kovaryansı büyütülür ve filtre yeni sapmayı yeniden öğrenir.
-- **İtki verimi (yalnızca tanı):** ivmeölçerin gövde ekseni bileşeninden motorun
-  gerçekte ürettiği itki oranı kestirilir; %10'dan büyük ve 1.5 s süren kayıp
-  "itki kaybı" alarmı verir. Kontrolcü bu kestirimi kullanmaz (aşağıya bakın).
+İki örnek ders:
+- **Gecikme de bir hatadır.** GNSS 0.1 s'de bir gelir; bu sürede roket 12 m düşer.
+  Ham sensörde yükseklik hatası yüksek hızda 10 m'ye çıkıyordu.
+- **Doğru kestirim, doğru karar demek değil.** İtki kaybı %98 doğrulukla
+  kestiriliyor, ama bu kestirimi güdüme vermek başarıyı artırmadı (G-FOLD %94 → %93):
+  plan temkinlileşip marjinal senaryolarda yakıtı bitiriyor. Kestirim yalnızca tanı
+  olarak tutuldu.
 
 ## Sonuçlar
 
@@ -363,8 +306,9 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
 
 ## Sonraki adımlar
 
-- **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak
-  (rüzgâr ile tutum/ivmeölçer sapması arasındaki ilişki de kestirilir).
-- **Kalan başarısızlıklar:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin
-  yanal kuvveti rüzgâra yetmiyor; bu fiziksel bir sınır. İniş kararını rüzgâra göre
-  vermek (iniş penceresi / iptal mantığı) değerlendirilebilir.
+- **FDIR'i 3D'ye taşımak;** yavaş kayan GNSS sahte sinyali (kapıyı aşacak kadar
+  yavaş) ve aynı anda birden fazla arıza.
+- **İtki kaybında iniş kararı:** yakıt tahminine göre iptal ya da hedef değiştirme.
+- **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak.
+- **Fiziksel sınır:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin yanal
+  kuvveti rüzgâra yetmiyor; rüzgâra göre iniş penceresi değerlendirilebilir.
