@@ -23,6 +23,8 @@ from landing.rocket import G0, RocketParams, air_density
 @dataclass
 class Rocket3DParams(RocketParams):
     max_rcs_torque: float = 30e3     # N·m, roll kontrolü için soğuk gaz iticileri
+    misalign_dir: float = 0.0        # rad, itki ekseni kaymasının gövdedeki yönü
+                                     # (büyüklük: RocketParams.thrust_misalign)
 
 
 # --- Kuaterniyon yardımcıları ------------------------------------------------
@@ -124,7 +126,9 @@ def step3d(s: State3D, throttle: float, gimbal_cmd, rcs_torque: float,
     T = throttle * p.max_thrust
 
     # Kuvvetler (gövde ekseninde)
-    f_thrust = thrust_body(T, n.gimbal)
+    eff_gimbal = n.gimbal + p.thrust_misalign * np.array(
+        [math.cos(p.misalign_dir), math.sin(p.misalign_dir)])   # gerçek itki yönü
+    f_thrust = thrust_body(T, eff_gimbal)
     v_rel_b = R.T @ (s.v - np.array([wind[0], wind[1], 0.0]))
     f_aero, tau_aero = aero_body(v_rel_b, s.r[2], p)
 

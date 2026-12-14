@@ -69,8 +69,10 @@ class Measurements3D:
 
 
 class Sensors3D:
-    def __init__(self, noise: float = 1.0, rng: random.Random = None, dt: float = 0.01):
-        self.n, self.dt = noise, dt
+    def __init__(self, noise: float = 1.0, rng: random.Random = None, dt: float = 0.01,
+                 gnss_outage: tuple = None):
+        """gnss_outage: (başlangıç, bitiş) saniye — bu aralıkta GNSS ölçümü gelmez."""
+        self.n, self.dt, self.gnss_outage = noise, dt, gnss_outage
         self.rng = rng or random.Random()
         g = self.rng.gauss
         self.acc_bias = np.array([g(0, 0.05 * noise) for _ in range(3)])
@@ -89,9 +91,12 @@ class Sensors3D:
             acc=R.T @ (acc_world - GRAV) + self.acc_bias + self._vec(0.05 * n),
             gyro=s.w + self.gyro_bias + self._vec(math.radians(0.1) * n),
         )
-        if self.k % 10 == 0:
+        t = self.k * self.dt
+        outage = self.gnss_outage and self.gnss_outage[0] <= t < self.gnss_outage[1]
+        if self.k % 10 == 0 and not outage:
             m.gnss_pos = s.r + self._vec(1.5 * n)
             m.gnss_vel = s.v + self._vec(0.1 * n)
+        if self.k % 10 == 0:
             m.att = quat_mul(s.q, quat_exp(self._vec(math.radians(0.3) * n)))
         if self.k % 5 == 0 and s.r[2] < 300:
             m.alt = s.r[2] + self.rng.gauss(0, 0.2 * n)

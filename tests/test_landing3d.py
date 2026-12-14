@@ -124,3 +124,32 @@ def test_gfold3d_with_wind_estimate_lands():
                    LandingController3D(P, guidance=GFoldGuidance3D(P, use_wind=True)),
                    Wind2D(10.0, 0.7, 4.0, rng=random.Random(2)), estimator="ekf", seed=2)
     assert r.success, r.reasons
+
+
+# --- 3D saçılım -------------------------------------------------------------
+
+def test_thrust_misalignment_3d_creates_torque():
+    import dataclasses
+    p = dataclasses.replace(P, thrust_misalign=math.radians(0.5), misalign_dir=0.0)
+    s = upright()
+    s.throttle = 0.5
+    n = step3d(s, 0.5, np.zeros(2), 0.0, np.zeros(2), 0.01, p)
+    assert abs(n.w[1]) > 1e-5 and abs(n.w[0]) < 1e-9   # x yönlü kayma -> y ekseni torku
+
+
+def test_gnss_outage_3d():
+    from landing3d.estimation3d import Sensors3D
+    sens = Sensors3D(1.0, random.Random(0), 0.01, gnss_outage=(1.0, 2.0))
+    s = upright()
+    got = [sens.read(s, np.zeros(3)).gnss_pos is not None for _ in range(300)]
+    assert any(got[:99]) and not any(got[100:199]) and any(got[200:])
+
+
+def test_dispersion3d_case_runs():
+    from landing3d.dispersion3d import NOMINAL, run_case, sample_case
+    devs, p, _, _, _ = sample_case(0)
+    assert p != NOMINAL and set(devs) >= {"kuru kütle", "itki ekseni kayması"}
+    _, p_nom, _, _, outage = sample_case(0, disperse=False)
+    assert p_nom == NOMINAL and outage is None
+    row = run_case(lambda q: LandingController3D(q, guidance=GFoldGuidance3D(q, use_wind=True)), 0)
+    assert row["success"], row["reasons"]

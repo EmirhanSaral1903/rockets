@@ -34,6 +34,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python compare.py                     # tüm yöntemleri karşılaştır (2D + 3D)
     .venv\Scripts\python dispersion_analysis.py         # saçılım analizi (model belirsizliği)
     .venv\Scripts\python wind_analysis.py               # rüzgâr kestiriminin etkisi (~20 dk)
+    .venv\Scripts\python dispersion3d_analysis.py       # 3D saçılım analizi (paralel, ~8 dk)
     .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
     .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
     .venv\Scripts\python -m pytest -q                   # testler
@@ -59,6 +60,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing3d/rocket3d.py` | 3D fizik: kuaterniyon tutum, Euler denklemi, 2 eksenli gimbal, RCS |
 | `landing3d/control3d.py` | 3D PID ve G-FOLD güdüm, kuaterniyon tabanlı tutum kontrolü |
 | `landing3d/estimation3d.py` | 3D sensör modeli, hata-durumlu EKF (15 durum, kuaterniyon), 2 eksenli rüzgâr kestirimi |
+| `landing3d/dispersion3d.py`, `dispersion3d_analysis.py` | 3D saçılım analizi |
 | `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
 | `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
@@ -153,6 +155,12 @@ ivmeölçerden bilinen itki çıkarılır, kalan 3 bileşenli aerodinamik ivmede
 rüzgâr vektörü `(wx, wy)` 2 durumlu bir EKF ile kestirilir (hata ~0.7–1.1 m/s
 RMS, sapmasız). Kestirim 3D G-FOLD planına (yanal sürükleme, iki eksende) ve
 3D PID'e (ileri besleme) beslenir.
+
+**12. 3D saçılım analizi.** 2D analizin 3D karşılığı: kütle, itki, Isp, sürükleme,
+gimbal gecikmesi, RCS torku ve iki eksenli itki ekseni kayması (±0.5°, yön
+rastgele) saptırılır; ~%30 senaryoda GNSS kesilir; kontrolcü sensörler + EKF ile
+çalışır. 2D'den farklı olarak her yöntem **aynı senaryolarda nominal parametrelerle
+de** çalıştırılır; böylece model belirsizliğinin etkisi rüzgârdan ayrılır.
 
 ## Sonuçlar
 
@@ -260,6 +268,35 @@ düzeldi, 2'si bozuldu (McNemar p = 0.04); PID'de 11 düzeldi, 1 bozuldu (p = 0.
 Yani iyileşme gürültü değil. Kazanç beklendiği gibi güçlü rüzgârda: G-FOLD'un
 güçlü rüzgâr dilimindeki başarısı %87 → %97. Orta dilimdeki %100 → %98 farkı tek
 senaryodur.
+
+### 3D saçılım analizi (200 senaryo, sensörler + EKF)
+
+`python dispersion3d_analysis.py` ile yeniden üretilebilir; ayrıntılar
+[dispersiyon3d.md](dispersiyon3d.md). "Nominal" sütunu aynı başlangıç ve rüzgârla,
+ama saptırılmamış parametreler ve GNSS kesintisi olmadan elde edildi.
+
+| Yöntem | Nominal | Saçılım altında | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|---|
+| PID | %84.5 | %85.5 | 3.95 m | 3887 kg |
+| PID + rüzgâr kestirimi | %91.5 | %92.5 | 3.57 m | 3884 kg |
+| G-FOLD | %95.0 | %95.5 | 2.18 m | 4294 kg |
+| **G-FOLD + rüzgâr kestirimi** | **%98.5** | **%97.0** | **1.88 m** | **4069 kg** |
+
+![3D saçılım analizi](dispersiyon3d.png)
+
+- **Model belirsizliği ve GNSS kesintisinin etkisi ölçülemeyecek kadar küçük:**
+  dört yöntemde de nominal ile saçılım arasındaki fark eşleştirilmiş testte
+  anlamsız (p ≥ 0.38). EKF, 2–6 s'lik GNSS kesintisini IMU ile köprülüyor.
+- **Baskın etken yine rüzgâr:** güçlü rüzgâr diliminde PID'de %97 → %84,
+  G-FOLD'da %100 → %94.
+- **Rüzgâr kestirimi saçılım altında da işe yarıyor:** PID'de 15 senaryo düzeldi,
+  1'i bozuldu (p = 0.001). G-FOLD'da başarı farkı (%95.5 → %97, 5 düzelen / 2
+  bozulan) anlamlı değil, ama ıskalama 2.18 → 1.88 m ve yakıt ~%5 azalıyor.
+- G-FOLD + rüzgâr kestiriminde kalan 6 başarısızlığın yalnızca 1'i platformu
+  ıskalama; diğerleri temas hızı ve yakıt. Yani rüzgârla sürüklenme sorunu büyük
+  ölçüde çözülmüş, kalan sınır yakıt ve itki payı.
+- PID'de "RCS torku" dilimindeki +9 puan gibi ters yönlü farklar gürültü düzeyinde
+  (dilim başına ~67 senaryo).
 
 ## Sonraki adımlar
 

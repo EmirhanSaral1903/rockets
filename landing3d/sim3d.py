@@ -55,7 +55,8 @@ def evaluate3d(s: State3D):
 
 def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
                wind: Wind2D = None, dt: float = 0.01, t_max: float = 120.0,
-               estimator: str = "perfect", noise: float = 1.0, seed: int = 0) -> Result3D:
+               estimator: str = "perfect", noise: float = 1.0, seed: int = 0,
+               gnss_outage: tuple = None) -> Result3D:
     """estimator: "perfect" (kontrolcü gerçek durumu görür) veya "ekf"
     (sensör modeli + hata-durumlu EKF)."""
     p = p or Rocket3DParams()
@@ -63,7 +64,7 @@ def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
     wind = wind or Wind2D(6.0, 0.0)
     s = init.copy()
     if estimator == "ekf":
-        sensors = Sensors3D(noise, random.Random(seed + 10_000), dt)
+        sensors = Sensors3D(noise, random.Random(seed + 10_000), dt, gnss_outage)
         est = ErrorStateEKF(init, noise, getattr(controller, "p", p))
     elif estimator == "perfect":
         sensors, est = None, PerfectEstimator3D()

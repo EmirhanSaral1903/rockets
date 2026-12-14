@@ -24,7 +24,10 @@ planına ve terminal faza beslenmiş; aynı saçılım senaryolarında G-FOLD ba
 anlamlı). 3D modele 15 durumlu hata-durumlu EKF eklenmiş, sensörlerle de G-FOLD
 3D başarısı korunmuştur (%100). Rüzgâr kestirimi iki yatay eksenle 3D'ye de
 taşınmış; güçlü rüzgâr senaryolarında 3D G-FOLD %85'ten %95'e, 3D PID %64'ten
-%81'e çıkmıştır.
+%81'e çıkmıştır. 3D saçılım analizinde (200 senaryo) model belirsizliği ve
+GNSS kesintisinin başarıya ölçülebilir etkisi bulunmamış, baskın etkenin yine
+rüzgâr olduğu doğrulanmıştır; G-FOLD + rüzgâr kestirimi saçılım altında %97
+başarı göstermiştir.
 
 ## 1. Problem
 
@@ -156,6 +159,15 @@ Gövde eksenindeki (sapması çıkarılmış) ivmeölçerden itki vektörü çı
 modeliyle 2 durumlu bir EKF'ye verilir. Tutum ve hız EKF kestirimleri kullanılır.
 Kestirim 3D G-FOLD planına (her iki yatay eksende doğrusal sürükleme) ve 3D
 PID'e (ileri besleme) beslenir.
+
+**3.11 3D saçılım analizi.** 3.6'daki yöntem 3D'ye uygulanmıştır. Saptırılan
+parametrelere RCS roll torku (±%30) eklenmiş, itki ekseni kayması iki eksenli
+yapılmıştır (büyüklük ±0.5°, gövdedeki yönü rastgele). Rüzgâr yönü rastgeledir,
+kontrolcü her zaman sensörler + hata-durumlu EKF ile çalışır. 2D analizden farklı
+olarak her yöntem aynı senaryolarda (aynı başlangıç ve rüzgâr) bir de nominal
+parametrelerle ve GNSS kesintisi olmadan çalıştırılmıştır; böylece model
+belirsizliğinin etkisi eşleştirilmiş testle rüzgârdan ayrılabilir. 4 yöntem ×
+2 mod × 200 senaryo = 1600 simülasyon paralel olarak ~8 dakikada çalışır.
 
 ## 4. Sonuçlar
 
@@ -289,6 +301,42 @@ Sonuç 2D ile tutarlıdır: kestirim en çok güçlü rüzgârda işe yarar ve y
 tüketimini de azaltır (plan rüzgârı baştan hesaba kattığı için düzeltme
 manevraları azalır).
 
+**4.8 3D saçılım analizi** (200 senaryo, sensörler + EKF):
+
+| Yöntem | Nominal | Saçılım altında | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|---|
+| PID | %84.5 | %85.5 | 3.95 m | 3887 kg |
+| PID + rüzgâr kestirimi | %91.5 | %92.5 | 3.57 m | 3884 kg |
+| G-FOLD | %95.0 | %95.5 | 2.18 m | 4294 kg |
+| **G-FOLD + rüzgâr kestirimi** | **%98.5** | **%97.0** | **1.88 m** | **4069 kg** |
+
+Eşleştirilmiş karşılaştırmalar:
+
+| Karşılaştırma | Düzelen | Bozulan | McNemar p |
+|---|---|---|---|
+| PID: nominal → saçılım | 6 | 4 | 0.754 |
+| PID + rüzgâr kest.: nominal → saçılım | 5 | 3 | 0.727 |
+| G-FOLD: nominal → saçılım | 4 | 3 | 1.000 |
+| G-FOLD + rüzgâr kest.: nominal → saçılım | 1 | 4 | 0.375 |
+| PID: rüzgâr kestirimi (saçılım altında) | 15 | 1 | 0.001 |
+| G-FOLD: rüzgâr kestirimi (saçılım altında) | 5 | 2 | 0.453 |
+
+![3D saçılım analizi](dispersiyon3d.png)
+
+Bulgular:
+- Model parametreleri ve GNSS kesintisi hiçbir yöntemde başarıyı anlamlı biçimde
+  değiştirmemiştir. Bu, 2D analizdeki "parametre etkileri gürültü düzeyinde"
+  bulgusunu daha temiz bir deneyle (aynı senaryoların nominal sürümüyle eşleştirme)
+  doğrular.
+- Rüzgâr hâlâ en etkili faktördür (güçlü rüzgâr diliminde PID + kestirim
+  %97 → %84, G-FOLD + kestirim %100 → %94).
+- Rüzgâr kestirimi saçılım altında PID'i anlamlı biçimde iyileştirir
+  (%85.5 → %92.5). G-FOLD'da başarı farkı anlamlı değildir (taban zaten %95.5),
+  ancak medyan ıskalama 2.18 → 1.88 m, medyan yakıt 4294 → 4069 kg (~%5) iner.
+- G-FOLD + rüzgâr kestiriminde kalan 6 başarısızlıktan yalnızca biri platformu
+  ıskalamadır; diğerleri temas hızı, eğim ve yakıt bitmesidir. Rüzgârla
+  sürüklenme büyük ölçüde çözülmüş, kalan sınır itki ve yakıt payıdır.
+
 ## 5. Mühendislik dersleri
 
 Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunları ve
@@ -358,11 +406,18 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
    gibi bir fark tek başına gürültü olabilirdi; 10'a 2 düzelen/bozulan oranı
    (McNemar p = 0.04) bunun gerçek olduğunu gösterir.
 
+10. **Etkiyi ayırmak için deneyi tasarla.** 2D saçılım analizinde nominal ve
+    saçılım sonuçları farklı senaryolardan geliyordu; düşüşün ne kadarının
+    parametrelerden, ne kadarının daha sert esintilerden kaynaklandığı
+    ayrılamıyordu. 3D'de aynı senaryolar nominal parametrelerle de koşturuldu ve
+    model belirsizliğinin etkisinin ölçülemeyecek kadar küçük olduğu gösterildi.
+
 ## 6. Sınırlamalar
 
 - Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
 - 3D'de rüzgâr ayrı bir filtreyle kestirilir; EKF durumuna katılmamıştır.
-- 3D modelde parametre saçılımı (model uyumsuzluğu) analizi yapılmamıştır.
+- 3D saçılım analizinde yeniden planlama süresi, sensör gecikmesi ve aktüatör
+  arızaları saptırılmamıştır.
 - Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
   hâlini kullanır; dikey rüzgâr ve rüzgâr kayması (yükseklikle değişim) yoktur.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
@@ -372,8 +427,8 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 
 ## 7. Sonraki adımlar
 
-- 3D saçılım analizi (model belirsizliği + GNSS kesintisi) ile rüzgâr kestiriminin
-  dayanıklılığını ölçmek.
+- Kalan başarısızlıklar için yakıt / itki payını hesaba katan iniş kararı
+  (ör. yakıt tahminine göre plan süresini kısaltma veya iptal).
 - Çok güçlü esintiler için iniş penceresi / iptal mantığı.
 - Rüzgârı 3D EKF'nin durumuna katmak (ayrı filtre yerine birleşik).
 

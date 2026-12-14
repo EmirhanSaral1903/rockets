@@ -25,7 +25,11 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
 13. **3D rüzgâr kestirimi** (`WindKF3D`, `State3D.wind`, `GFoldGuidance3D(use_wind)`,
     `PIDGuidance3D(wind_ff)`). Güçlü rüzgâr seti (`strong_wind=True`, 100 senaryo):
     G-FOLD %85 → %95 (p 0.013), PID %64 → %81. Standart sette G-FOLD %100 kalır,
-    ıskalama 2.18 → 1.61 m. Testler: 29.
+    ıskalama 2.18 → 1.61 m.
+14. **3D saçılım analizi** (`landing3d/dispersion3d.py`, `dispersion3d_analysis.py`, paralel
+    ~8 dk → `dispersiyon3d.*`). Aynı senaryolar nominal + saçılım: parametre/GNSS etkisi
+    anlamsız (p ≥ 0.38). Saçılım altında PID %85.5 → %92.5 (kestirimle, p 0.001),
+    G-FOLD %95.5 → %97 (anlamsız; ıskalama ve yakıt iyi). Testler: 32.
 
 ## Dosya yapısı
 
@@ -46,8 +50,8 @@ firmware/           ESP32 (PlatformIO); lib/landing_ctrl = C++ kontrolcü + prot
 sil/                aynı C++ kontrolcünün bilgisayar sürümü
 tests/              pytest
 models/             best_model.zip (BC+PPO), bc_only.zip (BC); diğerleri gitignore'da
-main.py, main3d.py, compare.py, dispersion_analysis.py, wind_analysis.py, hil.py, train_rl.py
-RAPOR.md, README.md, karsilastirma.*, dispersiyon*.*, ruzgar*.*
+main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, hil.py, train_rl.py
+RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*
 ```
 
 ## Çalışma notları
@@ -64,6 +68,5 @@ Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılı
 `firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
 
 Rüzgâr kestirimi (2D + 3D) ve 3D EKF tamamlandı. Öneriler:
-1. 3D saçılım analizi (model belirsizliği + GNSS kesintisi).
-2. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).
-3. Çok güçlü esintiler için iniş penceresi / iptal mantığı.
+1. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).
+2. Yakıt / itki payına göre iniş kararı, çok güçlü esintiler için iptal mantığı.
