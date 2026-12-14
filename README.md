@@ -95,9 +95,10 @@ adildir. Ödül: platforma yaklaşma ve yavaşlama için potansiyel tabanlı
 şekillendirme + başarılı iniş ödülü + temas hatası cezası.
 - Sıfırdan PPO: %11. İlk denemede ajan havada asılı kalıp yakıtı bitirmeyi öğrendi.
 - **G-FOLD taklidi (behavior cloning):** uzmanın 400 inişi kaydedilip ağ gözetimli
-  öğrenmeyle eğitildi → **%92**. Değer ağı da uzman getirileriyle önceden eğitilir.
+  öğrenmeyle eğitildi → **%94** (100 senaryo, Kalman ile). Değer ağı da uzman getirileriyle önceden eğitilir.
 - Taklit + PPO ince ayarı: ilk adımlarda başarı %90'dan %22'ye düştü (keşif ve
-  değer hataları öğrenileni bozdu), sonra toparlanıp %92.5'e çıktı.
+  değer hataları öğrenileni bozdu), sonra toparlandı. 100 senaryoluk testte %92
+  başarı, ama G-FOLD'dan ~%20 daha az yakıt.
 
 **6. 3D (6 serbestlik derecesi).** Tutum kuaterniyonla tutulur, iki eksenli gimbal
 eğimi, soğuk gaz iticileri (RCS) roll dönüşünü kontrol eder. 2D'deki güdüm
@@ -108,7 +109,7 @@ yöntemleri vektör hâline getirildi; G-FOLD planlayıcı aynı kodla 2D ve 3D 
 kayması ±0.5°); kontrolcü nominal modeli kullanmaya devam eder. Senaryoların
 ~%30'unda GNSS 2–6 s kesilir (karıştırma senaryosu). Her faktör için küçük ve büyük
 sapma dilimlerindeki başarı karşılaştırılır, en kritik parametre için başarısızlık
-sınırı taranır. PID bu koşullarda %87'den %82'ye düşer.
+sınırı taranır. PID %87 → %82, G-FOLD %100 → %94; baskın etken rüzgâr.
 
 **8. SIL / HIL.** PID kontrolcü C++'a taşındı (`float`, ESP32 FPU'su için). Aynı
 kaynak kod hem ESP32 yazılımına hem bilgisayar sürecine derlenir. SIL'de C++ ve
@@ -124,42 +125,66 @@ yeniden üretilebilir.
 
 ![Karşılaştırma](karsilastirma.png)
 
-| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt | Hesaplama |
-|---|---|---|---|---|
-| PID / ham sensör | 88/100 (%88) | 3.63 m | 3854 kg | 5 s |
-| PID / Kalman | 87/100 (%87) | 3.60 m | 3846 kg | 17 s |
-| PID / ham sensör, 3× gürültü | 86/100 (%86) | 3.56 m | 3846 kg | 4 s |
-| PID / Kalman, 3× gürültü | 87/100 (%87) | 3.59 m | 3843 kg | 17 s |
-| PID + aero / Kalman | 87/100 (%87) | 3.67 m | 3883 kg | 46 s |
-| G-FOLD / Kalman | 99/100 (%99) | 1.29 m | 4065 kg | 82 s |
-| G-FOLD + aero / Kalman | 96/100 (%96) | 1.79 m | 4038 kg | 142 s |
-| RL: sıfırdan PPO / Kalman | 11/100 (%11) | 26.94 m | 4879 kg | 56 s |
-| RL: G-FOLD taklidi* | %92 | – | – | – |
+| Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
+|---|---|---|---|
+| PID / ham sensör | 88/100 (%88) | 3.63 m | 3854 kg |
+| PID / Kalman | 87/100 (%87) | 3.60 m | 3846 kg |
+| PID / ham sensör, 3× gürültü | 86/100 (%86) | 3.56 m | 3846 kg |
+| PID / Kalman, 3× gürültü | 87/100 (%87) | 3.59 m | 3843 kg |
+| PID + aero / Kalman | 87/100 (%87) | 3.67 m | 3883 kg |
+| **G-FOLD / Kalman** | **100/100 (%100)** | **1.50 m** | 4041 kg |
+| G-FOLD + aero / Kalman | 94/100 (%94) | 1.85 m | 4073 kg |
+| RL: G-FOLD taklidi (BC) / Kalman | 94/100 (%94) | 2.86 m | 4549 kg |
+| RL: taklit + PPO / Kalman | 92/100 (%92) | 3.05 m | **3248 kg** |
+| RL: sıfırdan PPO / Kalman¹ | 11/100 (%11) | 26.94 m | 4879 kg |
 
-\* Eğitim ortamında 50 senaryoda ölçüldü; 100 senaryoluk Kalman'lı karşılaştırma için
-`python compare.py` çalıştırın.
+¹ Önceki eylem aralığıyla eğitilmiş, artık depoda olmayan model; tarihsel kayıt.
 
 **Yorum:**
-- **G-FOLD %99** ile açık ara en iyisi ve platform merkezine en yakın iniyor
-  (medyan 1.3 m). Bedeli ~%5 fazla yakıt ve daha fazla hesaplama: her saniye bir
-  optimizasyon problemi çözülüyor.
-- **PID %87–88**: basit ve hızlı, ama büyük sapmalı senaryolarda yatay mesafeyi
+- **G-FOLD %100** ile açık ara en iyisi ve platform merkezine en yakın iniyor
+  (medyan 1.5 m). Bedeli PID'e göre ~%5 fazla yakıt ve her saniye bir
+  optimizasyon problemi çözmek.
+- **PID %86–88**: basit ve hızlı, ama büyük sapmalı senaryolarda yatay mesafeyi
   zamanında kapatamıyor.
 - **Kalman filtresi** kestirimi ~8 kat iyileştiriyor, ancak bu senaryoda başarı
   oranını değiştirmiyor: PID kazançları düşük olduğu için gürültüye zaten dayanıklı.
-- **Aerodinamik-farkında tahsis** bu senaryolarda belirgin kazanç sağlamadı;
-  G-FOLD ile birlikte %99 → %96 (fark 100 senaryoda istatistiksel gürültü
-  düzeyinde). Aerodinamik model rüzgârı bilmediği için tahmin hatası da var.
-- **RL**: sıfırdan PPO %11'de kaldı (yavaşlamayı öğrendi, platforma yönelmeyi
-  öğrenemedi). G-FOLD'u taklit ederek başlatılan aynı ağ %92'ye ulaştı: güçlü bir
-  klasik çözüm varken RL'nin en verimli kullanımı onu taklit edip üzerine inşa etmek.
+- **Aerodinamik-farkında tahsis** belirgin kazanç sağlamadı (G-FOLD ile %100 → %94);
+  aerodinamik model rüzgârı bilmediği için kendi tahmin hatasını da getiriyor.
+- **RL**: sıfırdan PPO %11'de kaldı. G-FOLD'u taklit eden aynı ağ **%94**'e ulaştı.
+  Üzerine yapılan PPO ince ayarı başarıyı artırmadı (%92) ama ödüldeki yakıt cezası
+  sayesinde **öğretmeni G-FOLD'dan ~%20 daha az yakıt** harcayan bir iniş öğrendi.
 
 **3D sonuçlar** (50 rastgele senaryo, yön ve rüzgâr açısı da rastgele):
 
 | Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
 |---|---|---|---|
-| PID 3D | %82 | 4.45 m | 3955 kg |
-| G-FOLD 3D | %98 | 2.40 m | 4320 kg |
+| PID 3D | 41/50 (%82) | 4.45 m | 3955 kg |
+| **G-FOLD 3D** | **49/50 (%98)** | **2.40 m** | 4320 kg |
+
+### Saçılım analizi (model belirsizliği + GNSS kesintisi)
+
+200 senaryoda gerçek roketin parametreleri nominalden saptırıldı, kontrolcü
+nominal modeli kullandı; senaryoların ~%30'unda GNSS 2–6 s kesildi.
+`python dispersion_analysis.py` ile yeniden üretilebilir; ayrıntılar
+[dispersiyon.md](dispersiyon.md).
+
+![Saçılım analizi](dispersiyon.png)
+
+| Yöntem | Nominal | Saçılım altında |
+|---|---|---|
+| PID | %87 | %82 |
+| G-FOLD | %100 | %94 |
+
+- **Baskın başarısızlık nedeni rüzgâr**, model parametreleri değil: güçlü rüzgâr
+  diliminde başarı PID'de %91 → %75, G-FOLD'da %97 → %87 düşüyor.
+- Model parametrelerinin etkisi istatistiksel gürültü düzeyinde (her dilimde ~67
+  senaryo, yaklaşık ±6 puan). Örneğin PID'in büyük gimbal gecikmesinde *daha iyi*
+  görünmesi gerçek bir etki değil, gürültüdür.
+- **İtki ekseni kayması taraması** (varsayılan aralığın 3 katına kadar, ±1.5°):
+  PID'in integral terimi kaymayı telafi ediyor, başarı değişmiyor. G-FOLD yalnızca
+  −1.5°'de %100'den %80'e düşüyor (20 senaryo).
+
+![Başarısızlık sınırı](dispersiyon_tarama.png)
 
 ## Sonraki adımlar
 

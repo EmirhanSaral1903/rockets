@@ -10,10 +10,15 @@ serbestlik dereceli) simülasyonlarla incelenmiştir. Üç güdüm yaklaşımı 
 kademeli PID, G-FOLD tipi konveks optimizasyon ve pekiştirmeli öğrenme (PPO) —
 aynı tutum kontrolcüsü ve aynı rastgele senaryolar üzerinde karşılaştırılmıştır.
 Durum kestirimi için IMU, GNSS ve radar altimetre verisini birleştiren bir Kalman
-filtresi kullanılmıştır. Yakıt-optimal G-FOLD güdümü 2D'de %99, 3D'de %98
+filtresi kullanılmıştır. Yakıt-optimal G-FOLD güdümü 2D'de %100, 3D'de %98
 başarıya ulaşırken PID %82–88 aralığında kalmıştır. Sıfırdan eğitilen PPO ajanı
-%11'de kalmış, G-FOLD'u taklit ederek başlatılan ajan ise %92'ye
-ulaşmıştır.
+%11'de kalmış, G-FOLD'u taklit eden ajan %94'e ulaşmış, PPO ile ince ayar
+yapılan sürümü ise %92 başarıyla G-FOLD'dan ~%20 daha az yakıt harcamıştır.
+Model belirsizliği ve GNSS kesintisi altında yapılan saçılım analizinde G-FOLD
+%94, PID %82 başarı göstermiş; başarısızlıkların baskın nedeninin model
+parametreleri değil rüzgâr olduğu görülmüştür. PID kontrolcü ESP32 için C++'a
+taşınmış ve döngüde-yazılım (SIL) testinde Python sürümüyle aynı sonuçları
+vermiştir.
 
 ## 1. Problem
 
@@ -84,11 +89,36 @@ sona erer; son kısım terminal PID ile tamamlanır.
 potansiyel tabanlı şekillendirme, yakıt cezası, başarı ödülü ve temas hatası
 cezasından oluşur. İki yaklaşım denenmiştir: (a) sıfırdan PPO, (b) önce G-FOLD
 uzmanının 400 inişinden taklit öğrenmesi (behavior cloning), sonra PPO ile ince
-ayar.
+ayar. Taklit aşamasında politika ağının yanında değer ağı da uzman getirileriyle
+önceden eğitilmiştir.
+
+**3.6 Saçılım analizi.** Gerçek roketin parametreleri her senaryoda nominal
+değerlerden rastgele saptırılır; kontrolcü ise nominal modeli kullanmaya devam
+eder (model uyumsuzluğu). Senaryoların ~%30'unda GNSS 2–6 s kesilir.
+
+| Parametre | Sapma aralığı |
+|---|---|
+| Kuru kütle | ±%5 |
+| Maksimum itki | ±%3 |
+| Özgül itki (Isp) | ±%2 |
+| Sürükleme katsayıları | ±%30 |
+| Gimbal gecikmesi | ±%60 |
+| İtki ekseni kayması | ±0.5° |
+| Ortalama rüzgâr / esinti | 0–10 m/s / 1–5 m/s |
+
+Her faktör için, sapma büyüklüğüne göre en küçük ve en büyük üçte birlik
+dilimlerdeki başarı oranı karşılaştırılır. En kritik model parametresi için
+ayrıca, varsayılan aralığın üç katına kadar sistematik tarama yapılır.
+
+**3.7 C++ kontrolcü ve SIL/HIL.** PID güdüm, tahsis ve tutum kontrolcüsü C++'a
+taşınmıştır (`float`, ESP32'nin tek duyarlıklı FPU'su için). Aynı kaynak kod hem
+ESP32 yazılımına hem de bilgisayarda çalışan bir sürece derlenir. Simülasyon ile
+kontrolcü, satır tabanlı bir metin protokolüyle (seri port veya stdin/stdout)
+konuşur.
 
 ## 4. Sonuçlar
 
-**2D** (100 senaryo, Kalman filtresi, tipik sensör gürültüsü):
+**4.1 2D** (aynı 100 senaryo, Kalman filtresi, tipik sensör gürültüsü):
 
 | Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
 |---|---|---|---|
@@ -96,31 +126,71 @@ ayar.
 | PID, 3× sensör gürültüsü | %87 | 3.59 m | 3843 kg |
 | PID, Kalman yerine ham sensör | %88 | 3.63 m | 3854 kg |
 | PID + aerodinamik-farkında tahsis | %87 | 3.67 m | 3883 kg |
-| **G-FOLD** | **%99** | **1.29 m** | 4065 kg |
-| G-FOLD + aerodinamik-farkında tahsis | %96 | 1.79 m | 4038 kg |
-| RL: sıfırdan PPO (2M adım) | %11 | 26.9 m | 4879 kg |
+| **G-FOLD** | **%100** | **1.50 m** | 4041 kg |
+| G-FOLD + aerodinamik-farkında tahsis | %94 | 1.85 m | 4073 kg |
+| RL: G-FOLD taklidi (BC) | %94 | 2.86 m | 4549 kg |
+| RL: taklit + PPO ince ayarı | %92 | 3.05 m | **3248 kg** |
+| RL: sıfırdan PPO (2M adım)¹ | %11 | 26.9 m | 4879 kg |
 
-**Pekiştirmeli öğrenme** (eğitim ortamında, gerçek durum bilgisiyle, 40–50 senaryo):
+¹ Eylem aralığı genişletilmeden önceki eğitime aittir; tarihsel kayıt.
 
-| Ajan | Başarı |
+![Karşılaştırma](karsilastirma.png)
+
+**4.2 Pekiştirmeli öğrenme eğitim süreci** (eğitim ortamında, gerçek durum
+bilgisiyle, 40–50 senaryoluk ara değerlendirmeler):
+
+| Aşama | Başarı |
 |---|---|
-| Sıfırdan PPO | %0–12 |
-| G-FOLD taklidi (BC), PPO yok | %92 |
-| Taklit + PPO ince ayarı (ilk 250k adım) | %22–90 (dalgalı) |
-| Taklit + PPO ince ayarı (en iyi model) | %92.5 |
+| Sıfırdan PPO, 2M adım boyunca | %0–12 |
+| Yalnızca taklit (BC) | %92 |
+| Taklit + PPO, ilk 250k adım | %22–90 (dalgalı) |
+| Taklit + PPO, 1M adım sonu | %85–92 |
 
-**3D** (50 senaryo, 6 serbestlik derecesi, gerçek durum bilgisi):
+**4.3 3D** (aynı 50 senaryo, 6 serbestlik derecesi, gerçek durum bilgisi):
 
 | Yöntem | Başarı | Medyan ıskalama | Medyan yakıt |
 |---|---|---|---|
 | PID 3D | %82 | 4.45 m | 3955 kg |
 | **G-FOLD 3D** | **%98** | **2.40 m** | 4320 kg |
 
-Not: Sıfırdan PPO satırı, eylem aralığı genişletilmeden önceki eğitime aittir.
-Taklit tabanlı ajanların 100 senaryoluk Kalman'lı karşılaştırması için
-`python compare.py` çalıştırılabilir.
+**4.4 Saçılım analizi** (200 senaryo, model belirsizliği + GNSS kesintisi):
 
-![Karşılaştırma](karsilastirma.png)
+| Yöntem | Nominal | Saçılım altında |
+|---|---|---|
+| PID | %87 | %82 |
+| G-FOLD | %100 | %94 |
+
+Faktörlere göre başarı (küçük sapma dilimi → büyük sapma dilimi):
+
+| Faktör | PID | G-FOLD |
+|---|---|---|
+| Ortalama rüzgâr | %91 → %75 | %97 → %87 |
+| Esinti şiddeti | %87 → %72 | %99 → %91 |
+| İtki ekseni kayması | %84 → %82 | %97 → %91 |
+| Maksimum itki | %85 → %81 | %97 → %93 |
+| GNSS kesintisi (yok → var) | %81 → %84 | %96 → %92 |
+| Diğer model parametreleri | −4 … +12 puan | −3 … +3 puan |
+
+Her dilimde ~67 senaryo bulunduğundan, ~±6 puanlık farklar istatistiksel gürültü
+düzeyindedir. Tutarlı ve büyük etki yalnızca rüzgârda görülmüştür. PID'in büyük
+gimbal gecikmesinde daha başarılı görünmesi (+12) fiziksel bir etki değil,
+örneklem gürültüsüdür.
+
+![Saçılım analizi](dispersiyon.png)
+
+İtki ekseni kayması varsayılan aralığın üç katına (±1.5°) kadar tarandığında
+(20 senaryo/nokta) PID'in başarısı değişmemiş (%80); G-FOLD ±1°'ye kadar
+%95–100'de kalmış, yalnızca −1.5°'de %80'e düşmüştür.
+
+![Başarısızlık sınırı](dispersiyon_tarama.png)
+
+**4.5 SIL doğrulaması** (20 senaryo, C++ `float` kontrolcü ↔ Python `double`):
+
+| Ölçüm | Değer |
+|---|---|
+| Aynı iniş sonucu | 20/20 |
+| Maks. gaz kolu farkı | 3.5·10⁻⁵ |
+| Tur süresi (p99, iletişim dahil) | 0.4 ms (100 Hz bütçesi: 10 ms) |
 
 ## 5. Mühendislik dersleri
 
@@ -149,17 +219,34 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
    yakın anda yapılıyordu; tam orada ise güvenlik nedeniyle eğim sınırı
    daralıyordu. Planın 100 m yukarıda bitirilmesi, takipçi integralinin terminal
    faza aktarılması ve eğim sınırının yalnızca son 15 m'de daraltılması başarıyı
-   %98–99'a çıkardı. Son değişiklik PID'i etkilemedi: darboğaz yöntemden yönteme
+   %98–100'e çıkardı. Son değişiklik PID'i etkilemedi: darboğaz yöntemden yönteme
    farklıydı.
 
 5. **Pekiştirmeli öğrenme ödül fonksiyonunu "hackler".** İlk ajan havada asılı
    kalıp yakıtı bitirmeyi öğrendi: yavaş olmak ödüllendiriliyor, yakıt pahalı
    değildi. Ödül düzeltildikten sonra inmeyi öğrendi ama platforma yönelmeyi
-   öğrenemedi (%11). Uzman taklidiyle başlatmak, aynı ağ mimarisiyle %92'ye
+   öğrenemedi (%11). Uzman taklidiyle başlatmak, aynı ağ mimarisiyle %94'e
    ulaştı. Ardından yapılan PPO ince ayarı ise başarıyı önce düşürdü: rastgele
-   keşif ve değer tahminindeki hatalar öğrenilen davranışı bozdu. Pratik sonuç:
-   güçlü bir klasik çözüm varken RL'nin en verimli kullanımı onu taklit edip
-   iyileştirmektir.
+   keşif ve değer tahminindeki hatalar öğrenilen davranışı bozdu. Toparlandıktan
+   sonra başarıyı artırmadı (%92), ama ödüldeki yakıt cezası sayesinde
+   öğretmeninden (G-FOLD) ~%20 daha az yakıt harcayan bir iniş buldu. Pratik
+   sonuç: güçlü bir klasik çözüm varken RL'nin en verimli kullanımı onu taklit
+   edip, klasik yöntemin optimize etmediği bir ölçütte iyileştirmektir.
+
+6. **Dayanıklılığı ölçmeden "iyi" denemez.** Nominal koşullarda %100 olan G-FOLD,
+   model belirsizliği ve GNSS kesintisi altında %94'e düştü. Saçılım analizi,
+   kontrolcünün parametre hatalarına oldukça toleranslı olduğunu, asıl zayıf
+   noktanın rüzgâr olduğunu gösterdi. Bu, bir sonraki iyileştirmenin nereye
+   yapılması gerektiğini (rüzgâr kestirimi) doğrudan söylüyor. Ayrıca bazı
+   faktörlerde "ters" görünen etkiler (ör. PID'in büyük gimbal gecikmesinde daha
+   iyi görünmesi) örneklem gürültüsünden kaynaklanıyordu; küçük örneklemlerde
+   her farkı yorumlamak yanıltıcıdır.
+
+7. **Aynı kodu iki yerde doğrula.** Kontrolcü C++'a taşınırken, ESP32'ye
+   yüklenecek kaynak kod değiştirilmeden bilgisayarda da derlendi ve Python
+   sürümüyle karşılaştırıldı. Tek duyarlıklı hesaplamanın etkisi (~10⁻⁵)
+   ölçülebilir ama sonuca etkisizdir. Donanıma geçmeden önce yazılım hatalarını
+   ayıklamanın en ucuz yolu budur.
 
 ## 6. Sınırlamalar
 
@@ -167,12 +254,15 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 - 3D modelde kestirim yapılmamış, gerçek durum kullanılmıştır.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
 - RL ajanı yalnızca güdümü öğrenir; tutum kontrolü klasiktir.
+- ESP32 yazılımı yalnızca SIL ile doğrulanmıştır; gerçek donanımda test edilmemiştir.
+- Saçılım analizinde dilim başına ~67 senaryo vardır; küçük etkiler ayırt edilemez.
 
 ## 7. Sonraki adımlar
 
-- Rüzgârı Kalman filtresi durumuna ekleyip G-FOLD planına beslemek.
-- 3D modelde Kalman filtresi (çarpımsal / hata-durumlu EKF ile kuaterniyon kestirimi).
-- Tutum kontrolcüsünü ESP32 + IMU ile gerçek bir model rokete taşımak.
+- ESP32 kartında gerçek HIL testi (`firmware/README.md`), ardından gerçek IMU bağlamak.
+- 3D modelde Kalman filtresi (hata-durumlu EKF ile kuaterniyon kestirimi).
+- Rüzgârı Kalman filtresi durumuna ekleyip G-FOLD planına beslemek: saçılım
+  analizinde başarısızlıkların baskın nedeni rüzgârdır.
 
 ## Kaynaklar
 
