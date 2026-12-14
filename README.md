@@ -177,6 +177,9 @@ habersizdir. Tespit, Kalman filtresinin zaten hesapladığı inovasyonlarla yap�
 - **CUSUM:** küçük ama kalıcı kaymalar için. GNSS hız inovasyonları sürekli aynı
   işaretliyse ivmeölçer sapması değişmiştir. IMU dışlanamaz; bunun yerine sapma
   durumunun kovaryansı büyütülür ve filtre yeni sapmayı yeniden öğrenir.
+- **İtki verimi (yalnızca tanı):** ivmeölçerin gövde ekseni bileşeninden motorun
+  gerçekte ürettiği itki oranı kestirilir; %10'dan büyük ve 1.5 s süren kayıp
+  "itki kaybı" alarmı verir. Kontrolcü bu kestirimi kullanmaz (aşağıya bakın).
 
 ## Sonuçlar
 
@@ -331,6 +334,7 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
 
 | Arıza | Tespit | Doğru sensör | Medyan gecikme | En kötü |
 |---|---|---|---|---|
+| itki kaybı (yalnızca tanı) | %98 | %100 | 3.04 s | 15.58 s |
 | GNSS konum sıçraması | %100 | %100 | 0.25 s | 0.30 s |
 | ivmeölçer sapması | %100 | %100 | 0.83 s | 1.49 s |
 | altimetre sapması | %100 | %100 | 0.20 s | 0.20 s |
@@ -340,9 +344,14 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
   senaryo düzeldi, hiçbiri bozulmadı.
 - **Yanlış alarm yok:** 100 arızasız ve 200 saçılım (model belirsizliği + GNSS
   kesintisi) senaryosunda hiç alarm çıkmadı.
-- **İtki kaybı tespit edilmiyor ve gerekmiyor da:** %10–25 itki kaybını mevcut
-  geri besleme ve plandaki %20 itki payı karşılıyor. Yine de G-FOLD'u %99'dan %94'e
-  düşürüyor; itki verimini kestirip plana beslemek bir sonraki adım olabilir.
+- **İtki kaybı tanılanıyor ama telafi edilmiyor.** Kestirim doğru (%20 kayıp →
+  verim 0.80), ama gaz kolunu ve G-FOLD itki sınırını buna göre uyarlamak
+  denendi ve **işe yaramadı**: G-FOLD %94 → %93 (3 düzelen / 4 bozulan). İtki
+  kaybıyla kalan başarısızlıklar yakıt bitmesi; plana "itki azaldı" demek planı
+  daha temkinli yapıp marjinal senaryolarda yakıtı bitiriyor. Bu yüzden kestirim
+  yalnızca tanı olarak tutuldu. Tanı geç gelebilir (en kötü 15.6 s): filtre yalnızca
+  sürükleme itkiye göre küçükken öğrenir, çünkü ±%30 sürükleme belirsizliği
+  aksi hâlde itki kaybı sanılıyordu.
 - PID'de altimetre arızasında 6 senaryo FDIR ile bozuldu (26 düzeldi). Toplam
   başarı arızasız düzeyde (%87); bu senaryolar sapmalı altimetreyle şans eseri
   iniyordu.
@@ -354,8 +363,6 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
 
 ## Sonraki adımlar
 
-- **İtki verimi kestirimi:** itki kaybını ivmeölçerden kestirip G-FOLD'un itki
-  sınırına beslemek (FDIR'in kapsamadığı tek arıza).
 - **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak
   (rüzgâr ile tutum/ivmeölçer sapması arasındaki ilişki de kestirilir).
 - **Kalan başarısızlıklar:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin

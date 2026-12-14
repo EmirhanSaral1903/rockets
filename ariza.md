@@ -30,7 +30,7 @@ Gecikme arıza başlangıcından ilk alarma kadar ölçülür (altimetrede: alti
 
 | Arıza | Tespit oranı | Doğru sensör | Medyan gecikme | En kötü gecikme |
 |---|---|---|---|---|
-| itki kaybı | %0 | – | – | – |
+| itki kaybı | %98 | %100 | 3.04 s | 15.58 s |
 | GNSS konum sıçraması | %100 | %100 | 0.25 s | 0.30 s |
 | ivmeölçer sapması | %100 | %100 | 0.83 s | 1.49 s |
 | altimetre sapması | %100 | %100 | 0.20 s | 0.20 s |

@@ -18,11 +18,18 @@ bozulduğunda bu istatistik bozulur. Üç test kullanılır:
    işaretlidir. Kümülatif toplam (CUSUM) bunu birkaç örnekte yakalar.
      - GNSS hız inovasyonu → ivmeölçer sapması değişti
 
+   Ayrıca itki verimi η ayrı bir filtreyle kestirilir (estimation.ThrustKF);
+   η belirgin ve sürekli biçimde 1'in altında kalırsa "itki kaybı" alarmı
+   verilir. Bu yalnızca tanıdır (kontrolcü kullanmaz). Eşik %10'dur: kütle (±%5)
+   ve itki (±%3) model belirsizliği tek başına η'yı ~%8 kaydırabilir.
+
 3. Toparlanma
      - Dışlanan sensör bir daha kullanılmaz (GNSS hızı ve IMU kalır).
      - İvmeölçer sapması için sensör dışlanamaz (tek IMU); bunun yerine sapma
        durumunun kovaryansı büyütülür ve filtre yeni sapmayı hızla yeniden
        öğrenir (kovaryans şişirme).
+     - İtki kaybı için toparlanma yoktur: geri besleme ve plandaki itki payı
+       kaybı zaten karşılar; kalan başarısızlıklar yakıt yetersizliğidir.
 
 Eşikler, arızasız 200 senaryoda yanlış alarm ölçülerek seçilmiştir
 (bkz. fault_analysis.py).
@@ -40,6 +47,9 @@ class FDIRConfig:
     cusum_k: float = 1.0        # CUSUM kayma payı (σ)
     cusum_h: float = 12.0       # CUSUM alarm eşiği
     bias_reset_sigma: float = 0.6   # alarmda ivmeölçer sapması belirsizliği (m/s²)
+    thrust_loss: float = 0.10       # itki kaybı alarmı: η < 1 - bu değer ...
+    thrust_sigmas: float = 4.0      # ... ve 1 - η > bu kadar standart sapma ...
+    thrust_persist: float = 1.5     # ... bu kadar saniye kesintisiz
 
 
 @dataclass
@@ -50,6 +60,8 @@ class FaultMonitor:
     alt_ok: bool = True
     events: list = field(default_factory=list)      # (zaman, açıklama)
     first_alt_t: float = None   # altimetrenin ilk ölçüm anı (300 m altı)
+    thrust_alarm: bool = False
+    _thrust_t: float = 0.0
     _gnss_rej: int = 0
     _alt_rej: int = 0
     _cusum: dict = field(default_factory=lambda: {"x": [0.0, 0.0], "y": [0.0, 0.0]})
@@ -85,6 +97,16 @@ class FaultMonitor:
             self.alt_ok = False
             self._event(f"altimetre dışlandı (hata ~{innov:+.1f} m)")
         return False
+
+    def check_thrust(self, eta: float, sd: float, dt: float):
+        loss = 1.0 - eta
+        if loss > self.cfg.thrust_loss and loss > self.cfg.thrust_sigmas * sd:
+            self._thrust_t += dt
+        else:
+            self._thrust_t = 0.0
+        if not self.thrust_alarm and self._thrust_t >= self.cfg.thrust_persist:
+            self.thrust_alarm = True
+            self._event(f"itki kaybı tespit edildi (verim %{100 * eta:.0f})")
 
     def cusum_vel(self, axis: str, z: float) -> bool:
         """z: normalize GNSS hız inovasyonu. True: ivmeölçer sapması değişti."""

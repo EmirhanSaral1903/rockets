@@ -190,6 +190,11 @@ filtrede normalize inovasyon `ν/√S` sıfır ortalamalı ve birim varyanslıd�
   dışlanamayacağı için toparlanma, sapma durumunun kovaryansını büyütmek
   (0.6 m/s²) ve rüzgâr filtresini sıfırlamaktır; filtre yeni sapmayı yeniden
   öğrenir.
+- *İtki verimi (tanı):* `η = gerçek itki / nominal itki`, ivmeölçerin gövde ekseni
+  bileşeninden (`a_eksen = (η·T·cos δ + F_aero,eksen)/m`) tek durumlu bir Kalman
+  filtresiyle kestirilir. Filtre yalnızca eksenel sürükleme itkinin %5'inden
+  küçükken öğrenir. 1 − η, %10'u ve 4σ'yı 1.5 s boyunca aşarsa alarm verilir.
+  İvmeölçer sapması alarmında η filtresi sıfırlanır (girdisi bozuktu).
 Kontrolcü ve güdüm değiştirilmemiştir; toparlanma tamamen kestirim katmanındadır.
 
 ## 4. Sonuçlar
@@ -374,6 +379,7 @@ Bulgular:
 
 | Arıza | Tespit | Doğru sensör | Medyan gecikme | En kötü |
 |---|---|---|---|---|
+| itki kaybı (yalnızca tanı) | %98 | %100 | 3.04 s | 15.58 s |
 | GNSS konum sıçraması | %100 | %100 | 0.25 s | 0.30 s |
 | ivmeölçer sapması | %100 | %100 | 0.83 s | 1.49 s |
 | altimetre sapması | %100 | %100 | 0.20 s | 0.20 s |
@@ -386,8 +392,9 @@ Gecikme arıza başlangıcından ilk alarma kadardır; altimetrede altimetrenin 
 - 100 arızasız ve 200 saçılım (model belirsizliği + GNSS kesintisi) senaryosunda
   hiç yanlış alarm oluşmamıştır; FDIR, arıza yokken sonucu hiçbir senaryoda
   değiştirmemiştir.
-- İtki kaybı tespit edilmemiştir; mevcut geri besleme ve plandaki itki payı
-  başarıyı PID'de korur, G-FOLD'da %99'dan %94'e düşürür.
+- İtki kaybı %98 oranında tanılanmış, yanlış sensör suçlanmamıştır; tanı kontrolü
+  değiştirmediği için başarı aynıdır (PID %87, G-FOLD %94). Tanının geç gelebilmesi
+  (en kötü 15.6 s), filtrenin yalnızca sürükleme küçükken öğrenmesindendir.
 - PID'de altimetre arızasında FDIR 26 senaryoyu düzeltmiş, 6'sını bozmuştur;
   toplam başarı arızasız düzeydedir (%87). Bozulan senaryolar sapmalı
   altimetreyle tesadüfen başarılı olan senaryolardır.
@@ -476,7 +483,21 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
     raporlandı; hiç yanlış alarm vermeyen ama arızayı geç bulan bir dedektör ile
     çok erken ama sık yanlış alarm veren bir dedektör farklı sistemlerdir.
 
-12. **Kaynak tüketimini de ölç.** Paralel analizler ilk çalıştırıldığında 18 işçi
+12. **Doğru kestirim, faydalı kontrol demek değildir.** İtki verimi kestirimi
+    doğru çalıştı (%20 kayıp → 0.80, 0.04 s), ama gaz kolunu ve G-FOLD'un itki
+    sınırını buna göre uyarlamak başarıyı artırmadı (G-FOLD %94 → %93, 3 düzelen /
+    4 bozulan). Kalan başarısızlıklar yakıt yetersizliğiydi; plana "itki azaldı"
+    bilgisi verilince plan daha temkinli olup marjinal senaryolarda yakıtı
+    bitirdi. Ayrıca ilk sürüm saçılım senaryolarında %6–9 yanlış alarm verdi ve
+    ivmeölçer arızalarının %17'sini itki kaybı sandı. İki ders çıktı: (a) sürükleme
+    katsayısı hatası gibi *sabit* bir model hatası ölçüm gürültüsüne eklenemez,
+    çünkü filtre onu yüzlerce örnekte "ortalayıp" aşırı emin olur; doğru çözüm
+    modelin güvenilmez olduğu bölgede öğrenmeyi durdurmaktır, (b) tespit eşiği
+    model belirsizliğinden büyük olmalıdır (kütle ±%5 ve itki ±%3 tek başına η'yı
+    ~%8 kaydırır, eşik %10). Sonuçta kestirim yalnızca tanı olarak tutuldu: sıfır
+    yanlış alarm, %98 tespit, %100 doğru ayırma.
+
+13. **Kaynak tüketimini de ölç.** Paralel analizler ilk çalıştırıldığında 18 işçi
     süreç toplam ~67 GB bellek kullandı. Neden, numpy/scipy'nin OpenBLAS'ının her
     süreçte 20 çekirdek için iş parçacığı belleği ayırmasıydı (süreç başına
     ~3.7 GB). Tek iş parçacığıyla süreç başına ~100 MB'a indi; çözüm tüm paralel
@@ -490,7 +511,8 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
   arızaları saptırılmamıştır.
 - FDIR yalnızca 2D'dedir ve her uçuşta tek bir arıza varsayar; aynı anda birden
   fazla arıza veya yavaş kayan (rampa) GNSS sahte sinyali test edilmemiştir.
-- İtki kaybı tespit edilmez; aktüatör arızaları (gimbal takılması) modellenmemiştir.
+- İtki kaybı yalnızca tanılanır, telafi edilmez; gimbal takılması gibi aktüatör
+  arızaları modellenmemiştir.
 - Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
   hâlini kullanır; dikey rüzgâr ve rüzgâr kayması (yükseklikle değişim) yoktur.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
@@ -500,7 +522,8 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 
 ## 7. Sonraki adımlar
 
-- İtki verimini ivmeölçerden kestirip G-FOLD'un itki sınırına beslemek.
+- İtki kaybında yakıt tahminine dayalı iniş kararı (iptal / hedef değiştirme);
+  telafi yerine karar, çünkü sınır yakıttır.
 - FDIR'i 3D EKF'ye taşımak; yavaş kayan GNSS sahte sinyali ve çoklu arıza.
 - Kalan başarısızlıklar için yakıt / itki payını hesaba katan iniş kararı
   (ör. yakıt tahminine göre plan süresini kısaltma veya iptal).

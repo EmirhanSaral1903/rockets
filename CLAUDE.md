@@ -32,8 +32,9 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
     G-FOLD %95.5 → %97 (anlamsız; ıskalama ve yakıt iyi).
 15. **FDIR (2D)**: `landing/faults.py` (arıza enjeksiyonu), `landing/fdir.py` (NIS kapısı +
     CUSUM), `simulate(estimator="fdir", fault=...)`. GNSS sıçraması / ivmeölçer / altimetre:
-    G-FOLD %29/%58/%55 → %99, %100 tespit, yanlış alarm 0. İtki kaybı tespit edilmez.
-    `fault_analysis.py` (~4 dk) → `ariza.*`. Testler: 37.
+    G-FOLD %29/%58/%55 → %99, %100 tespit, yanlış alarm 0. İtki kaybı: `ThrustKF` ile
+    yalnızca TANI (%98 tespit). Kontrol uyarlaması denendi, işe yaramadı (yakıt sınırı) —
+    tekrar deneme. `fault_analysis.py` (~4 dk) → `ariza.*`. Testler: 39.
 
 ## Dosya yapısı
 
@@ -78,6 +79,6 @@ Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılı
 `firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
 
 Rüzgâr kestirimi (2D + 3D) ve 3D EKF tamamlandı. Öneriler:
-1. İtki verimi kestirimi → G-FOLD itki sınırı (FDIR'in kapsamadığı arıza).
-2. FDIR'i 3D'ye taşımak; yavaş kayan GNSS sahte sinyali, çoklu arıza.
+1. FDIR'i 3D'ye taşımak; yavaş kayan GNSS sahte sinyali, çoklu arıza.
+2. İtki kaybında yakıt tahminine dayalı iniş kararı (iptal / hedef değiştirme).
 3. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).

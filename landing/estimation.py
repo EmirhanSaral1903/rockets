@@ -194,6 +194,53 @@ class WindKF:
         return self.w
 
 
+class ThrustKF:
+    """İtki verimi η = gerçek itki / nominal itki için tek durumlu Kalman filtresi.
+
+    Ölçüm: ivmeölçerin gövde ekseni yönündeki bileşeni,
+        a_eksen = (η · T_komut · cos(gimbal) + F_aero,eksen) / m
+    Ölçüm η'ya göre doğrusaldır (H = T·cos(gimbal)/m).
+
+    Yalnızca TANI içindir; kontrolcü η'yı kullanmaz. (Denendi: gaz kolunu ve
+    G-FOLD itki sınırını η'ya göre uyarlamak başarıyı artırmadı; plan daha
+    temkinli olup marjinal senaryolarda yakıtı bitirdi. Bkz. RAPOR.md.)
+
+    Kapı: sürükleme katsayısı ±%30 belirsizdir ve bu hata beyaz gürültü değil,
+    sabit bir sapmadır; ölçüm gürültüsüne eklemek filtreyi aşırı emin yapar.
+    Bunun yerine filtre yalnızca eksenel sürükleme itkinin %5'inden küçükken
+    öğrenir (sürükleme hatası itkinin en fazla ~%1.5'i olur).
+    """
+
+    def __init__(self, p: RocketParams, q: float = 0.004, r_acc: float = 0.15,
+                 max_drag_frac: float = 0.05):
+        self.p = p
+        self.q, self.r, self.max_drag_frac = q, r_acc ** 2, max_drag_frac
+        self.reset()
+
+    def reset(self):
+        """Girdi bozulduğunda (ör. ivmeölçer sapması alarmı) baştan öğren."""
+        self.eta, self.P = 1.0, 0.05 ** 2
+
+    def update(self, acc_x, acc_y, s: RocketState, theta, vx, vy, y, wind, dt):
+        p = self.p
+        self.P += self.q * dt
+        thrust = s.throttle * p.max_thrust if s.fuel > 0 else 0.0
+        if thrust <= 0:
+            return self.eta, math.sqrt(self.P)
+        m = mass(s, p)
+        up = (math.sin(theta), math.cos(theta))
+        a_ax = acc_x * up[0] + acc_y * up[1]
+        fx, fy, _ = aero_forces(theta, vx - wind, vy, y, p)
+        aero_ax = (fx * up[0] + fy * up[1]) / m
+        H = thrust * math.cos(s.gimbal) / m
+        if abs(aero_ax) > self.max_drag_frac * H:
+            return self.eta, math.sqrt(self.P)       # sürükleme baskın: öğrenme
+        K = self.P * H / (H * self.P * H + self.r)
+        self.eta = min(max(self.eta + K * (a_ax - aero_ax - H * self.eta), 0.3), 1.2)
+        self.P *= (1 - K * H)
+        return self.eta, math.sqrt(self.P)
+
+
 class KalmanEstimator:
     def __init__(self, init: RocketState, noise: float = 1.0,
                  params: RocketParams = None, fdir: bool = False):
@@ -204,8 +251,9 @@ class KalmanEstimator:
         if fdir:
             from .fdir import FaultMonitor
             self.fdir = FaultMonitor()
+            self.thrust = ThrustKF(params or RocketParams())
         else:
-            self.fdir = None
+            self.fdir = self.thrust = None
         self.wind = WindKF(params or RocketParams())
         self.kx = _AxisKF(init.x, init.vx, 0.05 * n, 0.1 * n)
         self.ky = _AxisKF(init.y, init.vy, 0.05 * n, 0.1 * n)
@@ -251,6 +299,8 @@ class KalmanEstimator:
                         kf.P[1][1] += 0.5 ** 2
                         if axis == "x":
                             self.wind.P = max(self.wind.P, 5.0 ** 2)
+                        if self.thrust is not None:
+                            self.thrust.reset()   # itki kestiriminin girdisi bozuktu
                 kf.correct(z, 1, 0.1 * n)
         if meas.alt is not None:
             use_alt = True
@@ -268,6 +318,11 @@ class KalmanEstimator:
         s.theta, s.omega = self.att[0], self.omega
         s.wind = self.wind.update(meas.acc[0] - self.kx.x[2], true_state,
                                   s.theta, s.vx, s.vy, s.y, dt)
+        if self.thrust is not None:
+            eta, sd = self.thrust.update(meas.acc[0] - self.kx.x[2],
+                                         meas.acc[1] - self.ky.x[2], true_state,
+                                         s.theta, s.vx, s.vy, s.y, s.wind, dt)
+            self.fdir.check_thrust(eta, sd, dt)
         return s
 
 

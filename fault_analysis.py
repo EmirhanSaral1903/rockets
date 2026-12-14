@@ -30,7 +30,8 @@ from landing.parallel import default_workers, make_pool
 
 KINDS = ["none", "thrust_loss", "gnss_jump", "acc_bias", "alt_bias"]
 METHODS = ["PID", "G-FOLD"]
-EXPECTED = {"gnss_jump": "GNSS", "acc_bias": "ivmeölçer", "alt_bias": "altimetre"}
+EXPECTED = {"thrust_loss": "itki", "gnss_jump": "GNSS", "acc_bias": "ivmeölçer",
+            "alt_bias": "altimetre"}
 
 BLUE, ORANGE = "#257de0", "#f47230"
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"

@@ -263,3 +263,27 @@ def test_make_pool_limits_blas_threads_in_workers():
             else:
                 os.environ[v] = val
     assert got == ["1"] * len(THREAD_VARS)
+
+
+def test_fdir_detects_thrust_loss():
+    """İtki kaybı yalnızca tanılanır (kontrolcü uyarlanmaz)."""
+    from landing.faults import Fault
+    f = Fault("thrust_loss", 8.0, 0.2)
+    r = _fault_run(f, "fdir")
+    (t, msg), = r.log["fdir_events"]
+    assert "itki" in msg and 8.0 <= t < 15.0
+    # Tanı kontrolü değiştirmez: FDIR'siz koşuyla aynı iniş
+    r0 = _fault_run(f, "kalman")
+    assert r.success == r0.success
+
+
+def test_fdir_thrust_no_false_alarm_under_dispersion():
+    """Kütle +%5 ve itki -%3 (model belirsizliği) itki kaybı sanılmamalı."""
+    import dataclasses
+    p_true = dataclasses.replace(P, dry_mass=P.dry_mass * 1.05,
+                                 max_thrust=P.max_thrust * 0.97)
+    from landing.gfold import GFoldGuidance
+    r = simulate(default_init(), p_true,
+                 LandingController(P, guidance=GFoldGuidance(P, use_wind=True)),
+                 Wind(mean=6.0, rng=random.Random(2)), seed=2, estimator="fdir")
+    assert r.log["fdir_events"] == []
