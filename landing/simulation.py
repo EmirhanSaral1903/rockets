@@ -64,7 +64,9 @@ def simulate(init: RocketState, params: RocketParams = None,
     controller = controller or LandingController(params)
     wind = wind or Wind(rng=rng)
     sensors = Sensors(noise, random.Random(seed + 10_000), gnss_outage, dt)
-    est = make_estimator(estimator if noise > 0 else "perfect", init, noise)
+    # Kestirici, aracın bildiği (nominal) modeli kullanır — gerçek modeli değil
+    est = make_estimator(estimator if noise > 0 else "perfect", init, noise,
+                         getattr(controller, "p", params))
 
     s = init.copy()
     keys = ["t", "x", "y", "vx", "vy", "theta", "omega", "fuel", "throttle",
@@ -80,6 +82,7 @@ def simulate(init: RocketState, params: RocketParams = None,
 
         u = controller.update(s_est, dt)
         w = wind.update(dt)
+        s.wind = w   # gerçek durum: PerfectEstimator için gerçek rüzgâr
 
         for k, v in (("t", t), ("x", s.x), ("y", s.y), ("vx", s.vx), ("vy", s.vy),
                      ("theta", s.theta), ("omega", s.omega), ("fuel", s.fuel),

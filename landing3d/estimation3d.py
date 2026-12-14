@@ -1,0 +1,194 @@
+"""3D sensör modeli ve hata-durumlu genişletilmiş Kalman filtresi (ES-EKF).
+
+Sensörler (noise=1 için, 2D modelle aynı değerler):
+    IMU ivmeölçer  : 100 Hz, gövde ekseninde, σ = 0.05 m/s², sabit sapma ~0.05 m/s²
+    IMU jiroskop   : 100 Hz, gövde ekseninde, σ = 0.1 °/s,  sabit sapma ~0.1 °/s
+    GNSS           : 10 Hz, konum σ = 1.5 m, hız σ = 0.1 m/s
+    Radar altimetre: 20 Hz, 300 m altında, σ = 0.2 m
+    Tutum referansı: 10 Hz, her eksende σ = 0.3° (ör. yıldız izleyici /
+                     çift antenli GNSS)
+
+Neden "hata-durumlu"?
+    Tutum bir birim kuaterniyondur (4 sayı, 1 kısıt). Kuaterniyonu doğrudan
+    Kalman durumuna koymak kovaryansı tekil yapar ve normu bozar. Bunun yerine:
+      - Nominal durum (konum, hız, kuaterniyon, sapmalar) IMU ile doğrusal
+        olmayan denklemlerle ilerletilir.
+      - Filtre yalnızca küçük HATAYI kestirir: δp, δv, δθ (3 bileşenli küçük
+        dönme açısı), δb_a, δb_g → 15 durum.
+      - Her düzeltmeden sonra hata nominal duruma eklenir (q ← q ⊗ δq) ve
+        sıfırlanır. Böylece kuaterniyon her zaman birim kalır.
+    Bu yapı uçuş yazılımlarında (ör. uzay aracı navigasyonu) standarttır.
+"""
+
+import math
+import random
+from dataclasses import dataclass
+
+import numpy as np
+
+from landing.rocket import G0
+
+from .rocket3d import State3D, quat_from_axis_angle, quat_mul, quat_to_rot
+
+GRAV = np.array([0.0, 0.0, -G0])
+
+
+def skew(v: np.ndarray) -> np.ndarray:
+    return np.array([[0.0, -v[2], v[1]],
+                     [v[2], 0.0, -v[0]],
+                     [-v[1], v[0], 0.0]])
+
+
+def quat_conj(q: np.ndarray) -> np.ndarray:
+    return np.array([q[0], -q[1], -q[2], -q[3]])
+
+
+def quat_exp(dtheta: np.ndarray) -> np.ndarray:
+    """Küçük dönme vektörü -> kuaterniyon."""
+    a = float(np.linalg.norm(dtheta))
+    if a < 1e-12:
+        return np.array([1.0, *(0.5 * dtheta)])
+    return quat_from_axis_angle(dtheta, a)
+
+
+@dataclass
+class Measurements3D:
+    acc: np.ndarray                  # gövde ekseninde özgül kuvvet (m/s²)
+    gyro: np.ndarray                 # gövde açısal hızı (rad/s)
+    gnss_pos: np.ndarray = None
+    gnss_vel: np.ndarray = None
+    alt: float = None
+    att: np.ndarray = None           # ölçülen kuaterniyon
+
+
+class Sensors3D:
+    def __init__(self, noise: float = 1.0, rng: random.Random = None, dt: float = 0.01):
+        self.n, self.dt = noise, dt
+        self.rng = rng or random.Random()
+        g = self.rng.gauss
+        self.acc_bias = np.array([g(0, 0.05 * noise) for _ in range(3)])
+        self.gyro_bias = np.array([g(0, math.radians(0.1) * noise) for _ in range(3)])
+        self.k = 0
+
+    def _vec(self, sigma):
+        g = self.rng.gauss
+        return np.array([g(0, sigma), g(0, sigma), g(0, sigma)])
+
+    def read(self, s: State3D, acc_world: np.ndarray) -> Measurements3D:
+        n = self.n
+        self.k += 1
+        R = s.R
+        m = Measurements3D(
+            acc=R.T @ (acc_world - GRAV) + self.acc_bias + self._vec(0.05 * n),
+            gyro=s.w + self.gyro_bias + self._vec(math.radians(0.1) * n),
+        )
+        if self.k % 10 == 0:
+            m.gnss_pos = s.r + self._vec(1.5 * n)
+            m.gnss_vel = s.v + self._vec(0.1 * n)
+            m.att = quat_mul(s.q, quat_exp(self._vec(math.radians(0.3) * n)))
+        if self.k % 5 == 0 and s.r[2] < 300:
+            m.alt = s.r[2] + self.rng.gauss(0, 0.2 * n)
+        return m
+
+
+# Hata durumu dilimleri
+P_, V_, TH, BA, BG = (slice(0, 3), slice(3, 6), slice(6, 9),
+                      slice(9, 12), slice(12, 15))
+
+
+class ErrorStateEKF:
+    def __init__(self, init: State3D, noise: float = 1.0):
+        n = max(noise, 1e-3)
+        self.n = n
+        self.r, self.v, self.q = init.r.copy(), init.v.copy(), init.q.copy()
+        self.ba, self.bg = np.zeros(3), np.zeros(3)
+        self.omega = np.zeros(3)
+        sd = np.concatenate([[2.0] * 3, [1.0] * 3, [math.radians(1.0)] * 3,
+                             [0.1 * n] * 3, [math.radians(0.2) * n] * 3])
+        self.P = np.diag(sd ** 2)
+        self.sa = 0.05 * n                     # ivmeölçer gürültüsü
+        self.sg = math.radians(0.1) * n        # jiroskop gürültüsü
+        self.I15 = np.eye(15)
+
+    # --- Tahmin (IMU) ---------------------------------------------------------
+    def predict(self, acc_b: np.ndarray, gyro_b: np.ndarray, dt: float):
+        f = acc_b - self.ba
+        w = gyro_b - self.bg
+        R = quat_to_rot(self.q)
+        a = R @ f + GRAV
+        self.r = self.r + self.v * dt + 0.5 * a * dt * dt
+        self.v = self.v + a * dt
+        q = quat_mul(self.q, quat_exp(w * dt))
+        self.q = q / np.linalg.norm(q)
+        self.omega = w
+
+        F = self.I15.copy()
+        F[P_, V_] = np.eye(3) * dt
+        F[V_, TH] = -R @ skew(f) * dt
+        F[V_, BA] = -R * dt
+        F[TH, TH] = np.eye(3) - skew(w) * dt
+        F[TH, BG] = -np.eye(3) * dt
+        P = F @ self.P @ F.T
+        # Süreç gürültüsü: IMU gürültüsü hız ve açıya, sapmalar yavaş rastgele yürüyüş
+        d = np.diag_indices(3)
+        P[V_, V_][d] += (self.sa * dt) ** 2
+        P[TH, TH][d] += (self.sg * dt) ** 2
+        P[BA, BA][d] += 1e-8 * dt
+        P[BG, BG][d] += 1e-12 * dt
+        self.P = P
+
+    # --- Düzeltme ------------------------------------------------------------
+    def _correct(self, H: np.ndarray, resid: np.ndarray, Rm: np.ndarray):
+        PHt = self.P @ H.T
+        S = H @ PHt + Rm
+        K = np.linalg.solve(S, PHt.T).T
+        dx = K @ resid
+        IKH = self.I15 - K @ H
+        self.P = IKH @ self.P @ IKH.T + K @ Rm @ K.T     # Joseph biçimi: sayısal kararlılık
+        # Hatayı nominal duruma ekle, sonra hata durumunu sıfırla
+        self.r = self.r + dx[P_]
+        self.v = self.v + dx[V_]
+        q = quat_mul(self.q, quat_exp(dx[TH]))
+        self.q = q / np.linalg.norm(q)
+        self.ba = self.ba + dx[BA]
+        self.bg = self.bg + dx[BG]
+
+    def correct_gnss(self, pos, vel):
+        H = np.zeros((6, 15))
+        H[0:3, P_] = np.eye(3)
+        H[3:6, V_] = np.eye(3)
+        resid = np.concatenate([pos - self.r, vel - self.v])
+        Rm = np.diag([(1.5 * self.n) ** 2] * 3 + [(0.1 * self.n) ** 2] * 3)
+        self._correct(H, resid, Rm)
+
+    def correct_alt(self, alt):
+        H = np.zeros((1, 15))
+        H[0, 2] = 1.0
+        self._correct(H, np.array([alt - self.r[2]]), np.array([[(0.2 * self.n) ** 2]]))
+
+    def correct_att(self, q_meas):
+        # Ölçülen ve kestirilen tutum arasındaki küçük dönme (gövde ekseninde)
+        dq = quat_mul(quat_conj(self.q), q_meas)
+        if dq[0] < 0:
+            dq = -dq
+        resid = 2.0 * dq[1:]
+        H = np.zeros((3, 15))
+        H[:, TH] = np.eye(3)
+        self._correct(H, resid, np.eye(3) * math.radians(0.3 * self.n) ** 2)
+
+    def update(self, meas: Measurements3D, true_state: State3D, dt: float) -> State3D:
+        self.predict(meas.acc, meas.gyro, dt)
+        if meas.gnss_pos is not None:
+            self.correct_gnss(meas.gnss_pos, meas.gnss_vel)
+        if meas.alt is not None:
+            self.correct_alt(meas.alt)
+        if meas.att is not None:
+            self.correct_att(meas.att)
+        s = true_state.copy()   # yakıt, gimbal, gaz kolu: araç kendi biliyor
+        s.r, s.v, s.q, s.w = self.r.copy(), self.v.copy(), self.q.copy(), self.omega.copy()
+        return s
+
+
+class PerfectEstimator3D:
+    def update(self, meas, true_state: State3D, dt: float) -> State3D:
+        return true_state.copy()

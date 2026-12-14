@@ -65,3 +65,29 @@ def test_gfold3d_lands():
     ctrl = LandingController3D(P, guidance=GFoldGuidance3D(P))
     r = simulate3d(default_init(), P, ctrl, Wind2D(6, 0.7, rng=random.Random(0)))
     assert r.success, r.reasons
+
+
+# --- Hata-durumlu EKF --------------------------------------------------------
+
+def test_ekf_static_bias_and_attitude():
+    """Hareketsiz ama eğik duran araçta EKF tutumu ve jiroskop sapmasını bulmalı."""
+    from landing3d.estimation3d import ErrorStateEKF, Sensors3D
+    q = quat_from_axis_angle([1, 1, 0], math.radians(5))
+    s = State3D(r=np.array([0.0, 0.0, 100.0]), v=np.zeros(3), q=q)
+    sensors = Sensors3D(1.0, random.Random(0))
+    ekf = ErrorStateEKF(State3D(r=s.r.copy(), v=np.zeros(3)))   # tutum bilinmiyor
+    for _ in range(3000):                                        # 30 s
+        ekf.update(sensors.read(s, np.zeros(3)), s, 0.01)
+    assert abs(np.linalg.norm(ekf.q) - 1) < 1e-9
+    assert math.degrees(math.acos(min(1, ekf.q @ q))) * 2 < 0.2
+    np.testing.assert_allclose(ekf.bg, sensors.gyro_bias, atol=math.radians(0.03))
+    assert np.linalg.norm(ekf.r - s.r) < 1.0
+
+
+def test_gfold3d_lands_with_ekf():
+    s = default_init()
+    r = simulate3d(s, P, LandingController3D(P, guidance=GFoldGuidance3D(P)),
+                   Wind2D(6.0, 1.0, rng=random.Random(0)), estimator="ekf", seed=0)
+    assert r.success, r.reasons
+    err = np.linalg.norm(r.log["r_est"] - r.log["r"], axis=1)
+    assert np.sqrt(np.mean(err ** 2)) < 1.5      # ham GNSS: ~2.6 m

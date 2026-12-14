@@ -50,6 +50,8 @@ class RocketState:
     fuel: float = 0.0
     gimbal: float = 0.0
     throttle: float = 0.0
+    wind: float = 0.0           # m/s, yatay rüzgâr (gerçek durumda gerçek değer,
+                                # kestirilen durumda Kalman filtresinin tahmini)
 
     def copy(self) -> "RocketState":
         return RocketState(**self.__dict__)

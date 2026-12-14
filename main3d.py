@@ -5,6 +5,7 @@
     python main3d.py --guidance gfold      # yakıt-optimal G-FOLD güdüm
     python main3d.py --no-anim --gif inis3d.gif
     python main3d.py --monte-carlo 50
+    python main3d.py --estimator ekf       # sensör gürültüsü + hata-durumlu EKF
 """
 
 import argparse
@@ -44,12 +45,14 @@ def main():
     ap.add_argument("--gif")
     ap.add_argument("--plot", default="sonuclar_3d.png")
     ap.add_argument("--monte-carlo", type=int, metavar="N")
+    ap.add_argument("--estimator", choices=["perfect", "ekf"], default="perfect",
+                    help="perfect: gerçek durum; ekf: sensörler + hata-durumlu EKF")
     args = ap.parse_args()
     p = Rocket3DParams()
 
     if args.monte_carlo:
         r = monte_carlo3d(args.guidance, lambda q: make_controller(q, args.guidance),
-                          n=args.monte_carlo, verbose=True)
+                          n=args.monte_carlo, verbose=True, estimator=args.estimator)
         print(f"\n{r['name']}: {r['success']}/{r['n']} (%{r['rate']:.0f})  "
               f"medyan ıskalama {r['median_miss']:.2f} m  "
               f"medyan yakıt {r['median_fuel']:.0f} kg")
@@ -65,7 +68,7 @@ def main():
     init = State3D(r=np.array(args.pos), v=np.array(args.vel),
                    w=np.array([0.0, 0.0, args.roll_rate]), fuel=p.fuel_mass)
     wind = Wind2D(args.wind, math.radians(args.wind_dir), rng=random.Random(args.seed))
-    res = simulate3d(init, p, ctrl, wind)
+    res = simulate3d(init, p, ctrl, wind, estimator=args.estimator, seed=args.seed)
     s = res.final
     print(f"[{args.guidance.upper()} 3D]",
           "BAŞARILI İNİŞ" if res.success else "BAŞARISIZ: " + ", ".join(res.reasons))

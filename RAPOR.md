@@ -18,7 +18,11 @@ Model belirsizliği ve GNSS kesintisi altında yapılan saçılım analizinde G-
 %94, PID %82 başarı göstermiş; başarısızlıkların baskın nedeninin model
 parametreleri değil rüzgâr olduğu görülmüştür. PID kontrolcü ESP32 için C++'a
 taşınmış ve döngüde-yazılım (SIL) testinde Python sürümüyle aynı sonuçları
-vermiştir.
+vermiştir. Ardından ivmeölçer ve sürükleme modelinden rüzgâr kestirilip G-FOLD
+planına ve terminal faza beslenmiş; aynı saçılım senaryolarında G-FOLD başarısı
+%94.5'ten %98.5'e, PID %82'den %87'ye çıkmıştır (eşleştirilmiş McNemar testinde
+anlamlı). 3D modele 15 durumlu hata-durumlu EKF eklenmiş, sensörlerle de G-FOLD
+3D başarısı korunmuştur (%100).
 
 ## 1. Problem
 
@@ -114,7 +118,35 @@ ayrıca, varsayılan aralığın üç katına kadar sistematik tarama yapılır.
 taşınmıştır (`float`, ESP32'nin tek duyarlıklı FPU'su için). Aynı kaynak kod hem
 ESP32 yazılımına hem de bilgisayarda çalışan bir sürece derlenir. Simülasyon ile
 kontrolcü, satır tabanlı bir metin protokolüyle (seri port veya stdin/stdout)
-konuşur.
+konuşur. (Donanım adımı kapsam dışında bırakılmış, çalışma yazılım tarafında
+sürdürülmüştür.)
+
+**3.8 Rüzgâr kestirimi.** İvmeölçer toplam özgül kuvveti ölçer; itki gaz kolu,
+gimbal açısı, tutum kestirimi ve kütleden bilinir. Aradaki fark aerodinamik
+kuvvettir ve bağıl hıza (`v − w`) bağlıdır. Rüzgâr `w` tek durumlu genişletilmiş
+Kalman filtresiyle kestirilir: durum rastgele yürüyüştür, ölçüm modeli
+`h(w) = F_aero,x(θ, v_x − w, v_y, h) / m`, ölçüm Jacobian'ı sayısal türevle
+alınır. Bağıl hız küçükken sürükleme rüzgâra duyarsızdır (`H ≈ 0`) ve filtre
+ölçüme kendiliğinden daha az güvenir. Modellenmemiş yanal kuvvetler (itki ekseni
+kayması, sürükleme katsayısı hatası) "eşdeğer rüzgâr" olarak kestirime girer.
+
+Kestirim iki yerde kullanılır:
+- *G-FOLD:* yanal sürükleme `a_x = −k (v_x − w)`, `k = ½ ρ C_n A_yan |v_bağıl| / m`
+  biçiminde doğrusallaştırılır ve dinamik kısıtına eklenir. Dinamik doğrusal
+  kaldığı için problem hâlâ bir SOCP'dir ve DPP uyumludur; `k` ve `w` her yeniden
+  planlamada güncellenir.
+- *PID / terminal faz:* rüzgârın yarattığı ek kuvvet
+  (`F_aero(v − w) − F_aero(v)`) ileri besleme olarak çıkarılır; integral terim
+  yalnızca kalan model hatasını düzeltir.
+
+**3.9 3D hata-durumlu EKF.** 3D'de gövde eksenli IMU (ivmeölçer ve jiroskop,
+sapmalı), GNSS, radar altimetre ve tutum referansı modellenmiştir. Nominal durum
+(konum, hız, kuaterniyon, sapmalar) IMU ile doğrusal olmayan denklemlerle
+ilerletilir; filtre 15 boyutlu hata durumunu
+`[δp, δv, δθ, δb_a, δb_g]` kestirir. Tutum hatası 3 bileşenli küçük dönme
+vektörüdür; düzeltmeden sonra `q ← q ⊗ exp(δθ)` ile nominal kuaterniyona eklenir
+ve hata sıfırlanır. Böylece kuaterniyon birim normunu korur ve kovaryans tekil
+olmaz. Kovaryans güncellemesinde sayısal kararlılık için Joseph biçimi kullanılır.
 
 ## 4. Sonuçlar
 
@@ -152,6 +184,13 @@ bilgisiyle, 40–50 senaryoluk ara değerlendirmeler):
 |---|---|---|---|
 | PID 3D | %82 | 4.45 m | 3955 kg |
 | **G-FOLD 3D** | **%98** | **2.40 m** | 4320 kg |
+| PID 3D + EKF (sensörler) | %82 | 4.54 m | 3951 kg |
+| **G-FOLD 3D + EKF (sensörler)** | **%100** | **2.18 m** | 4305 kg |
+
+EKF kestirim hatası (RMS): konum ~0.4 m (ham GNSS ~2.6 m), hız ~0.05 m/s, gövde
+ekseni ~0.07° (ham tutum referansı 0.3°). Gerçek durum yerine kestirim
+kullanmak başarıyı düşürmemiştir; G-FOLD'daki 49 → 50 farkı tek senaryodur ve
+gürültü düzeyindedir.
 
 **4.4 Saçılım analizi** (200 senaryo, model belirsizliği + GNSS kesintisi):
 
@@ -191,6 +230,35 @@ gimbal gecikmesinde daha başarılı görünmesi (+12) fiziksel bir etki değil,
 | Aynı iniş sonucu | 20/20 |
 | Maks. gaz kolu farkı | 3.5·10⁻⁵ |
 | Tur süresi (p99, iletişim dahil) | 0.4 ms (100 Hz bütçesi: 10 ms) |
+
+**4.6 Rüzgâr kestirimi** (4.4'teki 200 saçılım senaryosunun aynısı):
+
+| Yöntem | Başarı | Rüzgâr 0–3.3 m/s | 3.3–6.7 m/s | 6.7–10 m/s |
+|---|---|---|---|---|
+| PID | %82 | %91 | %82 | %73 |
+| PID + rüzgâr kestirimi | %87 | %93 | %87 | %80 |
+| G-FOLD | %94.5 | %97 | %100 | %87 |
+| **G-FOLD + rüzgâr kestirimi** | **%98.5** | %100 | %98 | **%97** |
+
+Eşleştirilmiş karşılaştırma (aynı senaryo, kestirim kapalı → açık):
+
+| | Düzelen | Bozulan | McNemar p |
+|---|---|---|---|
+| PID | 11 | 1 | 0.006 |
+| G-FOLD | 10 | 2 | 0.039 |
+
+![Rüzgâr kestirimi sonuçları](ruzgar.png)
+
+Nominal modelde kestirim hatası ~1 m/s RMS'tir; 2–4.5 m/s standart sapmalı
+esintiler izlenebilmektedir. Saçılım altında kestirim, itki ekseni kayması ve
+sürükleme katsayısı hatası nedeniyle 1–4 m/s sapmalı olabilir; bu sapma gerçek
+yanal kuvveti temsil ettiği için güdüme zarar vermez.
+
+![Rüzgâr kestirimi örneği](ruzgar_kestirim.png)
+
+Kalan başarısızlıklarda esinti 15–25 m/s'ye ulaşır. En az gazdaki itkinin eğim
+sınırı içindeki yanal bileşeni bu rüzgârın kuvvetinden küçüktür; bu bir kontrol
+değil, fiziksel yetenek sınırıdır.
 
 ## 5. Mühendislik dersleri
 
@@ -248,21 +316,35 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
    ölçülebilir ama sonuca etkisizdir. Donanıma geçmeden önce yazılım hatalarını
    ayıklamanın en ucuz yolu budur.
 
+8. **Arızayı teşhis et, sonra çöz.** Rüzgârlı başarısızlıkların yörüngeleri
+   incelendiğinde sorun "rüzgâr güçlü" değil, "rüzgâr geç fark ediliyor" idi:
+   integral terimi rüzgârı öğrenene kadar roket sürükleniyor, terminal faza
+   geçişte yatay hız ±10 m/s salınıyordu. Yeni bir sensör eklemeden, zaten var
+   olan ivmeölçer verisi ve sürükleme modeliyle rüzgâr gözlenebilir hâle geldi.
+   Önceki denemede aerodinamik-farkında tahsis rüzgârı bilmediği için kazanç
+   sağlamamıştı; eksik olan model değil, modelin girdisiydi.
+
+9. **İyileşmeyi eşleştirilmiş testle doğrula.** Aynı senaryolarda kestirim açık
+   ve kapalı çalıştırılıp düzelen ve bozulan senaryolar sayıldı. %94.5 → %98.5
+   gibi bir fark tek başına gürültü olabilirdi; 10'a 2 düzelen/bozulan oranı
+   (McNemar p = 0.04) bunun gerçek olduğunu gösterir.
+
 ## 6. Sınırlamalar
 
 - Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
-- 3D modelde kestirim yapılmamış, gerçek durum kullanılmıştır.
+- 3D modelde rüzgâr kestirimi henüz yoktur (EKF durumu kestirir, rüzgârı değil).
+- Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
+  hâlini kullanır; dikey rüzgâr ve rüzgâr kayması (yükseklikle değişim) yoktur.
 - Motor yeniden ateşleme, yakıt çalkantısı ve yapısal esneklik modellenmemiştir.
 - RL ajanı yalnızca güdümü öğrenir; tutum kontrolü klasiktir.
-- ESP32 yazılımı yalnızca SIL ile doğrulanmıştır; gerçek donanımda test edilmemiştir.
+- ESP32 yazılımı yalnızca SIL ile doğrulanmıştır; donanım testi kapsam dışıdır.
 - Saçılım analizinde dilim başına ~67 senaryo vardır; küçük etkiler ayırt edilemez.
 
 ## 7. Sonraki adımlar
 
-- ESP32 kartında gerçek HIL testi (`firmware/README.md`), ardından gerçek IMU bağlamak.
-- 3D modelde Kalman filtresi (hata-durumlu EKF ile kuaterniyon kestirimi).
-- Rüzgârı Kalman filtresi durumuna ekleyip G-FOLD planına beslemek: saçılım
-  analizinde başarısızlıkların baskın nedeni rüzgârdır.
+- Rüzgâr kestirimini 3D'ye (iki yatay eksen) genişletip 3D G-FOLD'a beslemek.
+- Çok güçlü esintiler için iniş penceresi / iptal mantığı.
+- Rüzgâr kestirimini 3D EKF'nin durumuna katmak (ayrı filtre yerine birleşik).
 
 ## Kaynaklar
 

@@ -10,14 +10,24 @@ Sensörler (noise=1 için tipik değerler):
 Kestiriciler:
     PerfectEstimator : gerçek durumu verir (karşılaştırma için)
     RawEstimator     : en son gelen ham ölçümleri doğrudan kullanır
-    KalmanEstimator  : IMU ile tahmin + GNSS/altimetre/tutum ile düzeltme
+    KalmanEstimator  : IMU ile tahmin + GNSS/altimetre/tutum ile düzeltme,
+                       ayrıca ivmeölçerden yatay rüzgâr kestirimi
+
+Rüzgâr kestirimi:
+    Roketin rüzgârı doğrudan ölçen bir sensörü yoktur, ama ivmeölçer toplam
+    (itki + aerodinamik) özgül kuvveti ölçer. İtki biliniyor (gaz kolu, gimbal,
+    tutum kestirimi, kütle), dolayısıyla farkı aerodinamik kuvvettir. Bu kuvvet
+    rüzgâra göre bağıl hıza bağlı olduğundan, sürükleme modeli tersine
+    çevrilerek rüzgâr kestirilir (tek durumlu genişletilmiş Kalman filtresi).
+    Not: itki ekseni kayması gibi modellenmemiş yanal kuvvetler de "eşdeğer
+    rüzgâr" olarak kestirime girer; güdüm için istenen de zaten budur.
 """
 
 import math
 import random
 from dataclasses import dataclass
 
-from .rocket import G0, RocketState
+from .rocket import G0, RocketParams, RocketState, aero_forces, mass
 
 
 @dataclass
@@ -85,6 +95,7 @@ class RawEstimator:
             s.theta = meas.att
         s.omega = meas.gyro
         s.fuel = true_state.fuel  # yakıt miktarı akış ölçerden bilinir
+        s.wind = 0.0              # filtresiz: rüzgâr bilgisi yok
         return s.copy()
 
 
@@ -138,10 +149,46 @@ class _AxisKF:
         _scalar_correct(self.x, self.P, z, idx, sigma ** 2)
 
 
+class WindKF:
+    """Yatay rüzgâr için tek durumlu genişletilmiş Kalman filtresi.
+
+    Durum: w (m/s), rastgele yürüyüş. Ölçüm: aerodinamik yatay ivme
+    a_aero = ivmeölçer - itki/kütle; ölçüm modeli h(w) = sürükleme modeli.
+    Bağıl hız küçükken sürükleme rüzgâra duyarsızdır (H ≈ 0) ve filtre
+    kendiliğinden ölçüme daha az güvenir.
+    """
+
+    def __init__(self, p: RocketParams, w0: float = 0.0, sigma0: float = 8.0,
+                 q: float = 10.0, r_acc: float = 0.15):
+        self.p = p
+        self.w, self.P = w0, sigma0 ** 2
+        self.q, self.r = q, r_acc ** 2
+
+    def _h(self, w, theta, vx, vy, y, m):
+        return aero_forces(theta, vx - w, vy, y, self.p)[0] / m
+
+    def update(self, a_meas_x, s: RocketState, theta, vx, vy, y, dt):
+        p = self.p
+        self.P += self.q * dt
+        m = mass(s, p)
+        thrust = s.throttle * p.max_thrust if s.fuel > 0 else 0.0
+        a_aero = a_meas_x - thrust * math.sin(theta + s.gimbal) / m
+        h = self._h(self.w, theta, vx, vy, y, m)
+        H = (self._h(self.w + 0.1, theta, vx, vy, y, m)
+             - self._h(self.w - 0.1, theta, vx, vy, y, m)) / 0.2
+        S = H * self.P * H + self.r
+        K = self.P * H / S
+        self.w = max(min(self.w + K * (a_aero - h), 40.0), -40.0)
+        self.P *= (1 - K * H)
+        return self.w
+
+
 class KalmanEstimator:
-    def __init__(self, init: RocketState, noise: float = 1.0):
+    def __init__(self, init: RocketState, noise: float = 1.0,
+                 params: RocketParams = None):
         n = max(noise, 1e-3)
         self.n = n
+        self.wind = WindKF(params or RocketParams())
         self.kx = _AxisKF(init.x, init.vx, 0.05 * n, 0.1 * n)
         self.ky = _AxisKF(init.y, init.vy, 0.05 * n, 0.1 * n)
         # Tutum: [θ, jiroskop sapması]
@@ -177,14 +224,17 @@ class KalmanEstimator:
         s.x, s.vx = self.kx.x[0], self.kx.x[1]
         s.y, s.vy = self.ky.x[0], self.ky.x[1]
         s.theta, s.omega = self.att[0], self.omega
+        s.wind = self.wind.update(meas.acc[0] - self.kx.x[2], true_state,
+                                  s.theta, s.vx, s.vy, s.y, dt)
         return s
 
 
-def make_estimator(kind: str, init: RocketState, noise: float):
+def make_estimator(kind: str, init: RocketState, noise: float,
+                   params: RocketParams = None):
     if kind == "perfect":
         return PerfectEstimator()
     if kind == "raw":
         return RawEstimator(init)
     if kind == "kalman":
-        return KalmanEstimator(init, noise)
+        return KalmanEstimator(init, noise, params)
     raise ValueError(f"bilinmeyen kestirici: {kind}")

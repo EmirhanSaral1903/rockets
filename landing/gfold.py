@@ -12,8 +12,14 @@ Fikir:
     - Sonuç bir ikinci derece koni programıdır (SOCP) ve milisaniyeler içinde
       global optimum bulunur — gerçek roketlerde uçuş sırasında çözülebilir.
 
-Planlayıcı aerodinamiği bilmez (vakum modeli). Sürükleme ve rüzgâr, yörünge
-takip kontrolcüsü ve periyodik yeniden planlama ile telafi edilir.
+Varsayılan planlayıcı aerodinamiği bilmez (vakum modeli); sürükleme ve rüzgâr
+yörünge takip kontrolcüsü ve periyodik yeniden planlama ile telafi edilir.
+
+Rüzgâr-farkında mod (use_wind=True): Kalman filtresinin rüzgâr kestirimi
+plana eklenir. Yanal sürükleme bağıl hıza göre doğrusallaştırılır,
+    a_x = -k (v_x - w),   k = ½ ρ C_n A_yan |v_bağıl| / m
+böylece dinamik doğrusal ve problem konveks kalır. Plan, rüzgâra karşı
+koymak için gereken eğimi eğim sınırı içinde baştan ayırır.
 """
 
 import math
@@ -22,7 +28,7 @@ import cvxpy as cp
 import numpy as np
 
 from .controller import ControllerGains, GuidanceCmd, PIDGuidance
-from .rocket import G0, RocketParams, RocketState, mass
+from .rocket import G0, RocketParams, RocketState, air_density, mass
 
 
 class GFoldPlanner:
@@ -48,6 +54,10 @@ class GFoldPlanner:
         self.mu2 = cp.Parameter(N + 1, nonneg=True)
         self.z_lo = cp.Parameter(N + 1)
         self.z_hi = cp.Parameter(N + 1)
+        # Doğrusallaştırılmış yanal sürükleme: kdt = k*dt, wdt = k*dt*w (yatay)
+        self.kdt = cp.Parameter(nonneg=True, value=0.0)
+        self.wdt = cp.Parameter(D, value=np.zeros(D))
+        horiz = np.eye(D); horiz[up, up] = 0.0
 
         r = cp.Variable((D, N + 1))
         v = cp.Variable((D, N + 1))
@@ -65,7 +75,8 @@ class GFoldPlanner:
                 z[N] >= math.log(p.dry_mass)]
         for k in range(N):
             cons += [
-                v[:, k + 1] == v[:, k] + self.dt / 2 * (u[:, k] + u[:, k + 1]) + g * self.dt,
+                v[:, k + 1] == v[:, k] + self.dt / 2 * (u[:, k] + u[:, k + 1]) + g * self.dt
+                - self.kdt * (horiz @ v[:, k]) + self.wdt,
                 r[:, k + 1] == r[:, k] + self.dt / 2 * (v[:, k] + v[:, k + 1])
                 + self.dt2 * (u[:, k] - u[:, k + 1]),
                 z[k + 1] == z[k] - self.adt * (s[k] + s[k + 1]),
@@ -87,10 +98,21 @@ class GFoldPlanner:
         self.vars = (r, v, u, z, s)
         self.prob = cp.Problem(cp.Maximize(z[N]), cons)
 
+    def set_drag(self, k: float = 0.0, wind=None):
+        """k: doğrusal yanal sürükleme katsayısı (1/s), wind: yatay rüzgâr vektörü."""
+        self.k_drag = k
+        w = np.zeros(self.dim)
+        if wind is not None:
+            w[:self.dim - 1] = wind
+        self.wind_vec = w
+
     def solve(self, r0, v0, m0: float, tf: float):
         """Başarılıysa (zaman, konum, hız, ivme komutu, son kütle) döner."""
         N, a = self.n, self.alpha
         dt = tf / N
+        k = getattr(self, "k_drag", 0.0)
+        self.kdt.value = k * dt
+        self.wdt.value = k * dt * getattr(self, "wind_vec", np.zeros(self.dim))
         t = np.arange(N + 1) * dt
         m_full = np.maximum(m0 - a * self.t2 * t, 1.0)   # tam gazla yanan kütle
         m_min = np.maximum(m0 - a * self.t1 * t, 1.0)    # en az gazla yanan kütle
@@ -136,14 +158,15 @@ class GFoldGuidance:
 
     def __init__(self, p: RocketParams, gains: ControllerGains = None,
                  replan_every: float = 1.0, h_terminal: float = 100.0,
-                 kp: float = 0.8, kd: float = 1.2, ki: float = 0.15):
-        self.p = p
+                 kp: float = 0.8, kd: float = 1.2, ki: float = 0.15,
+                 use_wind: bool = False):
+        self.p, self.use_wind = p, use_wind
         # Plan, roketin hâlâ tam eğilebildiği bir yükseklikte (h_terminal)
         # yatay hızı sıfırlayacak şekilde biter. Eğim sınırında pay bırakılır
         # çünkü tutum dinamiği anlık değildir.
         self.planner = GFoldPlanner(p, target_alt=h_terminal, v_target=5.0,
                                     max_tilt_deg=12.0)
-        self.terminal = PIDGuidance(gains or ControllerGains())
+        self.terminal = PIDGuidance(gains or ControllerGains(), p, wind_ff=use_wind)
         self.replan_every, self.h_terminal = replan_every, h_terminal
         self.kp, self.kd, self.ki = kp, kd, ki
         self.ix = self.iz = 0.0   # hız hatası integrali: rüzgâr/sürükleme telafisi
@@ -153,8 +176,19 @@ class GFoldGuidance:
         self.plans = []           # görselleştirme için tüm planlar
         self.in_terminal = False
 
+    def _drag_model(self, s: RocketState):
+        """Kestirilen rüzgâra göre doğrusal yanal sürükleme katsayısı.
+        Bağıl hız, şimdiki değer ile planın sonundaki değerin (v_x = 0)
+        karesel ortalaması alınarak tahmin edilir."""
+        p, w = self.p, s.wind
+        v_rel = max(math.sqrt(((s.vx - w) ** 2 + w ** 2) / 2), 1.0)
+        rho = air_density(s.y / 2)
+        return 0.5 * rho * p.cd_normal * p.side_area * v_rel / mass(s, p), w
+
     def _replan(self, s: RocketState):
         r0, v0, m0 = (s.x, s.y), (s.vx, s.vy), mass(s, self.p)
+        if self.use_wind:
+            self.planner.set_drag(*self._drag_model(s))
         sol = None
         if self.plan is not None:
             t_rem = self.plan[1] - (self.t - self.plan[0])

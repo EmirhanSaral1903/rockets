@@ -50,10 +50,13 @@ def compare_3d(n):
     from landing3d.control3d import GFoldGuidance3D, LandingController3D
     from landing3d.sim3d import monte_carlo3d
     rows = []
-    for name, mk in (("PID 3D", lambda p: LandingController3D(p)),
-                     ("G-FOLD 3D", lambda p: LandingController3D(
-                         p, guidance=GFoldGuidance3D(p)))):
-        r = monte_carlo3d(name, mk, n=n)
+    pid = lambda p: LandingController3D(p)
+    gfold = lambda p: LandingController3D(p, guidance=GFoldGuidance3D(p))
+    for name, mk, est in (("PID 3D", pid, "perfect"),
+                          ("G-FOLD 3D", gfold, "perfect"),
+                          ("PID 3D + EKF", pid, "ekf"),
+                          ("G-FOLD 3D + EKF", gfold, "ekf")):
+        r = monte_carlo3d(name, mk, n=n, estimator=est)
         print(f"{name:<34} {r['success']:>3}/{r['n']:<3} %{r['rate']:5.1f}  "
               f"{r['median_miss']:6.2f} m  {r['median_fuel']:6.0f} kg  {r['wall']:6.1f} s",
               flush=True)
@@ -109,7 +112,7 @@ def main():
                     f"{r.median_miss:.2f} m | {r.median_fuel:.0f} kg | {r.wall:.0f} s |\n")
     rows3d = []
     if args.n3d > 0:
-        print("\n3D (6 serbestlik derecesi, mükemmel durum bilgisi):")
+        print("\n3D (6 serbestlik derecesi; mükemmel durum bilgisi ve EKF):")
         rows3d = compare_3d(args.n3d)
         with open("karsilastirma.md", "a", encoding="utf-8") as f:
             f.write(f"\n## 3D ({args.n3d} rastgele senaryo)\n\n")

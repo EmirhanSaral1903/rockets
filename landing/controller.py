@@ -72,11 +72,27 @@ class ControlOutput:
     theta_ref: float
 
 
-class PIDGuidance:
-    """Hız profili takibi: yükseklikten dikey hız, konumdan yatay hız referansı."""
+def wind_accel(s: RocketState, p: RocketParams) -> float:
+    """Kestirilen rüzgârın yarattığı ek yatay ivme (m/s²): rüzgârlı ve
+    rüzgârsız sürükleme kuvvetlerinin farkı. İleri besleme için kullanılır."""
+    if s.wind == 0.0:
+        return 0.0
+    m = mass(s, p)
+    f_w = aero_forces(s.theta, s.vx - s.wind, s.vy, s.y, p)[0]
+    f_0 = aero_forces(s.theta, s.vx, s.vy, s.y, p)[0]
+    return (f_w - f_0) / m
 
-    def __init__(self, gains: ControllerGains):
+
+class PIDGuidance:
+    """Hız profili takibi: yükseklikten dikey hız, konumdan yatay hız referansı.
+
+    wind_ff=True: kestirilen rüzgârın kuvveti ileri besleme ile telafi edilir;
+    integral terim rüzgârı geç fark etmek yerine yalnızca model hatasını düzeltir."""
+
+    def __init__(self, gains: ControllerGains, params: RocketParams = None,
+                 wind_ff: bool = False):
         self.g = gains
+        self.p, self.wind_ff = params, wind_ff
         self.vert = PID(gains.kv_p, gains.kv_i, i_limit=10.0)
         self.horiz = PID(gains.kh_p, gains.kh_i, i_limit=10.0)
 
@@ -94,6 +110,8 @@ class PIDGuidance:
         # Yatay: platforma doğru hız referansı
         vx_ref = clip(-g.kx * s.x, -g.vx_max, g.vx_max)
         ax = self.horiz.update(vx_ref - s.vx, dt)
+        if self.wind_ff and self.p is not None:
+            ax -= wind_accel(s, self.p)
         return GuidanceCmd(ax, az, v_ref, vx_ref)
 
 
@@ -103,6 +121,8 @@ class LandingController:
         self.p = params
         self.g = gains or ControllerGains()
         self.guidance = guidance or PIDGuidance(self.g)
+        if isinstance(self.guidance, PIDGuidance) and self.guidance.p is None:
+            self.guidance.p = params
         self.aero_aware = aero_aware
 
     # --- Tahsis: istenen ivme -> eğim referansı + itki ---------------------

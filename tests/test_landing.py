@@ -160,3 +160,49 @@ def test_sil_cpp_controller_matches_python():
     assert abs(res.final.x - ref.final.x) < 0.05
     n = min(len(ref.log["t"]), len(res.log["t"]))
     assert np.abs(ref.log["throttle"][:n] - res.log["throttle"][:n]).max() < 1e-3
+
+
+# --- Rüzgâr kestirimi --------------------------------------------------------
+
+def test_wind_estimate_tracks_true_wind():
+    """Nominal modelde ivmeölçerden kestirilen rüzgâr, gerçek rüzgârı izlemeli."""
+    from landing import estimation as E
+    est_log = []
+    orig = E.KalmanEstimator.update
+
+    def spy(self, meas, ts, dt):
+        s = orig(self, meas, ts, dt)
+        est_log.append(s.wind)
+        return s
+
+    E.KalmanEstimator.update = spy
+    try:
+        r = simulate(default_init(), P, LandingController(P),
+                     Wind(mean=7.0, gust=2.0, rng=random.Random(3)), seed=3)
+    finally:
+        E.KalmanEstimator.update = orig
+    w, we = r.log["wind"], np.array(est_log[:len(r.log["wind"])])
+    k = len(w) // 4                      # ilk saniyeler: filtre yakınsıyor
+    err = we[k:] - w[k:]
+    assert abs(err.mean()) < 1.0
+    assert np.sqrt(np.mean(err ** 2)) < 2.0
+
+
+def test_gfold_drag_model_shifts_plan_upwind():
+    """Rüzgâr-farkında plan, rüzgâra karşı ek itki (u_x) ayırmalı."""
+    from landing.gfold import GFoldPlanner
+    pl = GFoldPlanner(P, target_alt=100.0, v_target=5.0, max_tilt_deg=12.0)
+    assert pl.prob.is_dpp()
+    args = ((0.0, 900.0), (0.0, -90.0), P.dry_mass + P.fuel_mass, 30.0)
+    u0 = pl.solve(*args)[3][0]
+    pl.set_drag(0.01, 8.0)               # rüzgâr +x yönünde iter
+    u1 = pl.solve(*args)[3][0]
+    assert u1.mean() < u0.mean() - 0.02  # plan -x yönünde itki ile karşılık verir
+
+
+def test_gfold_with_wind_estimate_lands():
+    from landing.gfold import GFoldGuidance
+    r = simulate(default_init(), P,
+                 LandingController(P, guidance=GFoldGuidance(P, use_wind=True)),
+                 Wind(mean=8.0, rng=random.Random(1)), seed=1)
+    assert r.success, r.reasons

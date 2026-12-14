@@ -5,7 +5,8 @@
 Rüzgâr ve gürültülü sensörler altında bir roket iticisinin iniş platformuna dikey
 olarak inmesini sağlayan 2D ve 3D (6 serbestlik dereceli) simülasyon. Üç farklı
 güdüm yöntemi (PID, G-FOLD konveks optimizasyon, pekiştirmeli öğrenme), Kalman
-filtresi ile durum kestirimi ve aerodinamik-farkında itki tahsisi içerir.
+filtresi ile durum ve rüzgâr kestirimi, 3D'de kuaterniyon için hata-durumlu EKF
+ve aerodinamik-farkında itki tahsisi içerir.
 
 Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 
@@ -23,12 +24,14 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
     .venv\Scripts\python main.py --guidance gfold       # yakıt-optimal güdüm
     .venv\Scripts\python main.py --guidance rl          # eğitilmiş RL ajanı (models/best_model.zip)
     .venv\Scripts\python main3d.py --guidance gfold     # 3D simülasyon
+    .venv\Scripts\python main3d.py --estimator ekf      # 3D, sensörler + hata-durumlu EKF
     .venv\Scripts\python main.py --aero                 # aerodinamik-farkında tahsis
     .venv\Scripts\python main.py --estimator raw        # Kalman filtresi kapalı
     .venv\Scripts\python main.py --monte-carlo 100      # başarı oranı testi
     .venv\Scripts\python train_rl.py --bc-episodes 400 --steps 1000000   # RL: taklit + PPO
     .venv\Scripts\python compare.py                     # tüm yöntemleri karşılaştır (2D + 3D)
     .venv\Scripts\python dispersion_analysis.py         # saçılım analizi (model belirsizliği)
+    .venv\Scripts\python wind_analysis.py               # rüzgâr kestiriminin etkisi (~20 dk)
     .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
     .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
     .venv\Scripts\python -m pytest -q                   # testler
@@ -44,7 +47,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | Dosya | İçerik |
 |---|---|
 | `landing/rocket.py` | Fizik modeli: itki, gimbal, yakıt, gövde eksenli sürükleme, rüzgâr torku |
-| `landing/estimation.py` | Sensör modeli (IMU, GNSS, radar altimetre) ve Kalman filtresi |
+| `landing/estimation.py` | Sensör modeli (IMU, GNSS, radar altimetre), Kalman filtresi, rüzgâr kestirimi |
 | `landing/controller.py` | PID güdüm, basit ve aerodinamik-farkında tahsis, tutum kontrolü |
 | `landing/gfold.py` | G-FOLD benzeri yakıt-optimal yörünge planlayıcı (cvxpy, SOCP) |
 | `landing/rl.py` | Gymnasium ortamı ve RL güdüm sınıfı |
@@ -53,8 +56,10 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | `landing/visualize.py` | Animasyon, sonuç ve kestirim grafikleri |
 | `landing3d/rocket3d.py` | 3D fizik: kuaterniyon tutum, Euler denklemi, 2 eksenli gimbal, RCS |
 | `landing3d/control3d.py` | 3D PID ve G-FOLD güdüm, kuaterniyon tabanlı tutum kontrolü |
+| `landing3d/estimation3d.py` | 3D sensör modeli ve hata-durumlu EKF (15 durum, kuaterniyon) |
 | `landing3d/sim3d.py`, `viz3d.py` | 3D simülasyon, Monte Carlo, animasyon |
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
+| `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
 | `landing/external.py`, `hil.py` | Harici kontrolcü köprüsü (SIL süreci veya ESP32 seri port) |
 | `firmware/` | ESP32 yazılımı (PlatformIO) ve C++ kontrolcü — [kurulum](firmware/README.md) |
 | `sil/` | Aynı C++ kontrolcünün bilgisayar için derlenen sürümü |
@@ -115,7 +120,31 @@ sınırı taranır. PID %87 → %82, G-FOLD %100 → %94; baskın etken rüzgâr
 kaynak kod hem ESP32 yazılımına hem bilgisayar sürecine derlenir. SIL'de C++ ve
 Python kontrolcüleri 20/20 senaryoda aynı sonucu verir (maks. gaz kolu farkı
 3.5·10⁻⁵, tek duyarlıklı hesaplamadan); tur süresi 0.4 ms (100 Hz bütçesi 10 ms).
-ESP32 yazılımı hazır, ancak gerçek donanımda henüz test edilmedi.
+ESP32 yazılımı hazır, ancak gerçek donanımda test edilmedi; proje yazılım
+(PC) tarafında devam ediyor.
+
+**9. Rüzgâr kestirimi → G-FOLD.** Saçılım analizi başarısızlıkların çoğunun güçlü
+rüzgârda olduğunu gösterdi: roket rüzgârı ancak integral terimiyle, geç fark
+ediyordu. Rüzgârı ölçen bir sensör yok, ama ivmeölçer toplam kuvveti ölçüyor ve
+itki biliniyor; fark aerodinamik kuvvettir. Sürükleme modeli tersine çevrilerek
+rüzgâr tek durumlu bir genişletilmiş Kalman filtresiyle kestirilir (nominal
+modelde hata ~1 m/s RMS, esintiler izlenebiliyor). Kestirim iki yere beslenir:
+- **G-FOLD:** yanal sürükleme bağıl hıza göre doğrusallaştırılıp
+  (`a_x = −k(v_x − w)`) plana eklenir; problem konveks kalır. Plan, rüzgâra karşı
+  koymak için gereken eğimi eğim sınırı içinde baştan ayırır.
+- **PID / terminal faz:** rüzgârın kuvveti ileri besleme ile telafi edilir.
+İtki ekseni kayması gibi modellenmemiş yanal kuvvetler de "eşdeğer rüzgâr"
+olarak kestirime girer; güdüm için istenen de zaten budur.
+
+![Rüzgâr kestirimi](ruzgar_kestirim.png)
+
+**10. 3D hata-durumlu EKF.** 3D'de kontrolcü önceden gerçek durumu görüyordu.
+Artık gövde eksenli IMU, GNSS, altimetre ve tutum referansı modellenir; 15 durumlu
+hata-durumlu EKF (konum, hız, 3 bileşenli tutum hatası, ivmeölçer ve jiroskop
+sapmaları) çalışır. Kuaterniyon nominal durumda tutulur, filtre yalnızca küçük
+dönme hatasını kestirir ve her düzeltmeden sonra kuaterniyona ekler — böylece
+kuaterniyon hep birim kalır ve kovaryans tekil olmaz. Kestirim hatası: konum
+~0.4 m (ham GNSS ~2.6 m), hız ~0.05 m/s, gövde ekseni ~0.07° (ham 0.3°).
 
 ## Sonuçlar
 
@@ -160,6 +189,11 @@ yeniden üretilebilir.
 |---|---|---|---|
 | PID 3D | 41/50 (%82) | 4.45 m | 3955 kg |
 | **G-FOLD 3D** | **49/50 (%98)** | **2.40 m** | 4320 kg |
+| PID 3D + EKF | 41/50 (%82) | 4.54 m | 3951 kg |
+| **G-FOLD 3D + EKF** | **50/50 (%100)** | **2.18 m** | 4305 kg |
+
+Gerçek durum yerine sensör + EKF kullanmak başarıyı düşürmüyor (G-FOLD'daki
+49 → 50 farkı tek senaryodur, gürültü düzeyindedir).
 
 ### Saçılım analizi (model belirsizliği + GNSS kesintisi)
 
@@ -186,9 +220,29 @@ nominal modeli kullandı; senaryoların ~%30'unda GNSS 2–6 s kesildi.
 
 ![Başarısızlık sınırı](dispersiyon_tarama.png)
 
+### Rüzgâr kestirimi (aynı 200 saçılım senaryosu)
+
+`python wind_analysis.py` ile yeniden üretilebilir; ayrıntılar [ruzgar.md](ruzgar.md).
+
+| Yöntem | Başarı | Rüzgâr 0–3.3 m/s | 3.3–6.7 m/s | 6.7–10 m/s |
+|---|---|---|---|---|
+| PID | %82 | %91 | %82 | %73 |
+| PID + rüzgâr kestirimi | %87 | %93 | %87 | %80 |
+| G-FOLD | %94.5 | %97 | %100 | %87 |
+| **G-FOLD + rüzgâr kestirimi** | **%98.5** | %100 | %98 | **%97** |
+
+![Rüzgâr kestirimi sonuçları](ruzgar.png)
+
+Senaryolar aynı olduğu için karşılaştırma eşleştirilmiştir: G-FOLD'da 10 senaryo
+düzeldi, 2'si bozuldu (McNemar p = 0.04); PID'de 11 düzeldi, 1 bozuldu (p = 0.006).
+Yani iyileşme gürültü değil. Kazanç beklendiği gibi güçlü rüzgârda: G-FOLD'un
+güçlü rüzgâr dilimindeki başarısı %87 → %97. Orta dilimdeki %100 → %98 farkı tek
+senaryodur.
+
 ## Sonraki adımlar
 
-- **3D'de Kalman filtresi:** kuaterniyon için hata-durumlu (error-state) EKF.
-- **Gerçek donanımda HIL:** `firmware/` yazılımını bir ESP32'ye yükleyip
-  `hil.py --port` ile test etmek; sonra gerçek bir IMU bağlamak.
-- **Rüzgâr kestirimi:** Kalman durumuna rüzgârı ekleyip G-FOLD planına beslemek.
+- **3D'de rüzgâr kestirimi:** 2D'deki yöntemi iki yatay eksene genişletip
+  3D G-FOLD'a beslemek (3D EKF hazır).
+- **Kalan başarısızlıklar:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin
+  yanal kuvveti rüzgâra yetmiyor; bu fiziksel bir sınır. İniş kararını rüzgâra göre
+  vermek (iniş penceresi / iptal mantığı) değerlendirilebilir.

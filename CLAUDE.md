@@ -12,17 +12,23 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
 4. **G-FOLD**: konveks optimizasyon (cvxpy/CLARABEL, ~8 ms), 2D/3D ortak planlayıcı. 2D'de %99–100.
 5. **RL (PPO)**: sıfırdan %11 → G-FOLD taklidi (BC) %94 → BC+PPO %92, ~%20 daha az yakıt.
 6. **3D (6-DOF)**: kuaterniyon, 2 eksenli gimbal, RCS roll. G-FOLD %98, PID %82.
-7. **Testler + CI**: pytest (22 test), GitHub Actions.
+7. **Testler + CI**: pytest, GitHub Actions.
 8. **Teknik rapor** (`RAPOR.md`) ve LinkedIn taslağı (`LINKEDIN_TASLAK.md`, gitignore'da).
 9. **Saçılım analizi**: model belirsizliği + GNSS kesintisi. G-FOLD %94, PID %82; baskın etken rüzgâr.
-10. **C++ kontrolcü + SIL/HIL**: SIL'de Python ile 20/20 aynı sonuç. ESP32'de **test edilmedi**.
+10. **C++ kontrolcü + SIL/HIL**: SIL'de Python ile 20/20 aynı sonuç. ESP32 testi kapsam dışı.
+11. **Rüzgâr kestirimi → G-FOLD**: ivmeölçer + sürükleme modeliyle tek durumlu EKF
+    (`estimation.WindKF`, `RocketState.wind`). G-FOLD'a doğrusal sürükleme (`use_wind=True`),
+    PID'e ileri besleme (`wind_ff=True`). Saçılımda G-FOLD %94.5 → %98.5, PID %82 → %87
+    (McNemar p 0.04 / 0.006). `wind_analysis.py` → `ruzgar.*`. Varsayılan kapalı.
+12. **3D hata-durumlu EKF** (`landing3d/estimation3d.py`, 15 durum): `simulate3d(estimator="ekf")`.
+    PID 3D %82, G-FOLD 3D %100 (sensörlerle). Testler: 27.
 
 ## Dosya yapısı
 
 ```
 landing/            2D çekirdek
   rocket.py           fizik (itki, gimbal, sürükleme, itki ekseni kayması)
-  estimation.py       sensörler, Kalman filtresi, GNSS kesintisi
+  estimation.py       sensörler, Kalman filtresi, GNSS kesintisi, rüzgâr EKF
   controller.py       PID güdüm, tahsis (basit/aero), tutum PD
   gfold.py            G-FOLD planlayıcı (dim=2/3) + 2D güdüm
   rl.py               Gymnasium ortamı, RL güdüm, BC (taklit) fonksiyonları
@@ -31,13 +37,13 @@ landing/            2D çekirdek
   dispersion.py       saçılım analizi
   external.py         SIL/HIL kontrolcü köprüsü
   visualize.py        2D animasyon ve grafikler
-landing3d/          3D: rocket3d, control3d, sim3d, viz3d
+landing3d/          3D: rocket3d, control3d, sim3d, viz3d, estimation3d (ES-EKF)
 firmware/           ESP32 (PlatformIO); lib/landing_ctrl = C++ kontrolcü + protokol
 sil/                aynı C++ kontrolcünün bilgisayar sürümü
 tests/              pytest
 models/             best_model.zip (BC+PPO), bc_only.zip (BC); diğerleri gitignore'da
-main.py, main3d.py, compare.py, dispersion_analysis.py, hil.py, train_rl.py
-RAPOR.md, README.md, karsilastirma.*, dispersiyon*.* 
+main.py, main3d.py, compare.py, dispersion_analysis.py, wind_analysis.py, hil.py, train_rl.py
+RAPOR.md, README.md, karsilastirma.*, dispersiyon*.*, ruzgar*.*
 ```
 
 ## Çalışma notları
@@ -50,9 +56,9 @@ RAPOR.md, README.md, karsilastirma.*, dispersiyon*.*
 
 ## Sıradaki adım
 
-- **Şu an:** son `compare.py` sonuçlarını (BC %94, BC+PPO %92 / daha az yakıt, G-FOLD %100)
-  ve saçılım analizini README + RAPOR'a işleyip `main`'e pushlamak.
-- **Sonra (öneri sırası):**
-  1. ESP32 kartta gerçek HIL testi (`firmware/README.md`).
-  2. 3D'de hata-durumlu EKF (kuaterniyon kestirimi).
-  3. Rüzgâr kestirimi → G-FOLD'a besleme (saçılımda baskın başarısızlık nedeni rüzgâr).
+Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılımla devam ediliyor.
+`firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
+
+Rüzgâr kestirimi ve 3D EKF tamamlandı. Öneriler:
+1. Rüzgâr kestirimini 3D'ye (iki yatay eksen) genişletip 3D G-FOLD'a beslemek.
+2. Çok güçlü esintiler için iniş penceresi / iptal mantığı.

@@ -7,9 +7,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from landing.rocket import G0
 from landing.simulation import LIMITS, Wind
 
 from .control3d import LandingController3D
+from .estimation3d import ErrorStateEKF, PerfectEstimator3D, Sensors3D
 from .rocket3d import Rocket3DParams, State3D, quat_from_axis_angle, step3d
 
 
@@ -52,24 +54,40 @@ def evaluate3d(s: State3D):
 
 
 def simulate3d(init: State3D, p: Rocket3DParams = None, controller=None,
-               wind: Wind2D = None, dt: float = 0.01, t_max: float = 120.0) -> Result3D:
+               wind: Wind2D = None, dt: float = 0.01, t_max: float = 120.0,
+               estimator: str = "perfect", noise: float = 1.0, seed: int = 0) -> Result3D:
+    """estimator: "perfect" (kontrolcü gerçek durumu görür) veya "ekf"
+    (sensör modeli + hata-durumlu EKF)."""
     p = p or Rocket3DParams()
     controller = controller or LandingController3D(p)
     wind = wind or Wind2D(6.0, 0.0)
     s = init.copy()
+    if estimator == "ekf":
+        sensors = Sensors3D(noise, random.Random(seed + 10_000), dt)
+        est = ErrorStateEKF(init, noise)
+    elif estimator == "perfect":
+        sensors, est = None, PerfectEstimator3D()
+    else:
+        raise ValueError(f"bilinmeyen kestirici: {estimator}")
     keys = ["t", "r", "v", "axis", "w", "fuel", "throttle", "gimbal", "wind",
-            "axis_ref", "v_ref", "rcs"]
+            "axis_ref", "v_ref", "rcs", "r_est", "v_est", "axis_est"]
     log = {k: [] for k in keys}
     t = 0.0
+    acc = np.array([0.0, 0.0, -G0])
     while t < t_max:
-        u = controller.update(s, dt)
+        meas = sensors.read(s, acc) if sensors else None
+        s_est = est.update(meas, s, dt)
+        u = controller.update(s_est, dt)
         w = wind.update(dt)
         for k, val in (("t", t), ("r", s.r), ("v", s.v), ("axis", s.axis), ("w", s.w),
                        ("fuel", s.fuel), ("throttle", s.throttle), ("gimbal", s.gimbal),
                        ("wind", w), ("axis_ref", u.axis_ref), ("v_ref", u.v_ref),
-                       ("rcs", u.rcs)):
+                       ("rcs", u.rcs), ("r_est", s_est.r), ("v_est", s_est.v),
+                       ("axis_est", s_est.axis)):
             log[k].append(val)
-        s = step3d(s, u.throttle, u.gimbal, u.rcs, w, dt, p)
+        n = step3d(s, u.throttle, u.gimbal, u.rcs, w, dt, p)
+        acc = (n.v - s.v) / dt
+        s = n
         t += dt
         if s.r[2] <= 0:
             s.r[2] = 0.0
@@ -97,13 +115,15 @@ def scenarios3d(n: int, seed: int = 321):
         yield i, init, wind
 
 
-def monte_carlo3d(name: str, make_controller, n: int = 50, verbose: bool = False):
+def monte_carlo3d(name: str, make_controller, n: int = 50, verbose: bool = False,
+                  estimator: str = "perfect"):
     p = Rocket3DParams()
     ok, misses, fuels = 0, [], []
     t0 = time.time()
     for i, init, (ws, wd) in scenarios3d(n):
         init.fuel = p.fuel_mass
-        r = simulate3d(init, p, make_controller(p), Wind2D(ws, wd, rng=random.Random(i)))
+        r = simulate3d(init, p, make_controller(p), Wind2D(ws, wd, rng=random.Random(i)),
+                       estimator=estimator, seed=i)
         ok += r.success
         misses.append(float(np.linalg.norm(r.final.r[:2])))
         fuels.append(p.fuel_mass - max(r.final.fuel, 0.0))
