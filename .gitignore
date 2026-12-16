@@ -14,3 +14,4 @@ firmware/.pio/
 dispersion_log.txt
 dispersion3d_log.txt
 fault_log.txt
+drift_log.txt

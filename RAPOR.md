@@ -32,6 +32,12 @@ tespit, ayırma ve toparlanma (FDIR) katmanı eklenmiştir. GNSS konum sıçrama
 ivmeölçer sapması ve altimetre hatası %100 oranında, doğru sensörle ve en geç
 1.5 s içinde tespit edilmiş, başarı arızasız düzeye (G-FOLD %99) geri
 dönmüştür; arızasız ve saçılım senaryolarında yanlış alarm görülmemiştir.
+Kapıya takılmayan, yavaş kayan bir GNSS sahte sinyalinin tek IMU ile ivmeölçer
+arızasından ayırt edilemediği gösterilmiştir: tek IMU'lu FDIR yanlış sensörü
+suçlayıp sonucu kötüleştirmiştir (1 m/s'de %34 → %12). Yedek IMU ile oylama
+ve geri sarma eklenince 1–4 m/s sürüklenmede başarı %10–34'ten %90'a çıkmıştır.
+Fark edilemeyen sürüklenme hızlarında ise kestirim hatası ~3 m'de kalmış ve
+başarı etkilenmemiştir.
 
 ## 1. Problem
 
@@ -196,6 +202,31 @@ filtrede normalize inovasyon `ν/√S` sıfır ortalamalı ve birim varyanslıd�
   küçükken öğrenir. 1 − η, %10'u ve 4σ'yı 1.5 s boyunca aşarsa alarm verilir.
   İvmeölçer sapması alarmında η filtresi sıfırlanır (girdisi bozuktu).
 Kontrolcü ve güdüm değiştirilmemiştir; toparlanma tamamen kestirim katmanındadır.
+
+**3.13 Yavaş kayan GNSS sahte sinyali.** Dikkatli bir sahte sinyal kapıya
+takılmamak için konumu sıçratmaz: GNSS konumunu ve hızını tutarlı biçimde,
+yumuşakça sürükler (sürüklenme hızı 10 s'de 0'dan son değere çıkar; 0.25–4 m/s,
+yön rastgele, başlangıç 5–20 s). Bu durumda GNSS hızı ile IMU arasındaki fark,
+ivmeölçer sapması değişimiyle **aynı imzayı** verir: tek IMU ve tek GNSS ile
+yatay eksende ikisi birbirinden ayırt edilemez (gözlemlenemezlik). Çözüm
+havacılıktaki standart yaklaşımdır: yedek IMU ile oylama.
+- *Oylama:* İki IMU'nun farkı izlenir (başlangıçtaki fark iki sapmanın farkıdır,
+  0.5 s'lik ortalamayla). CUSUM alarm verdiğinde IMU'lar birbiriyle uyumluysa
+  (fark < 0.15 m/s²) suçlu GNSS'tir; uyumsuzsa ivmeölçer arızası (3.12'deki
+  toparlanma).
+- *Geri sarma:* GNSS dışlandığında filtre sahte sinyali bir süre izlemiş
+  olduğundan kirlenmiştir. Filtre durumu her 0.5 s kaydedilir. Arızanın başlangıcı
+  daha hassas (k = 0.25), alarm vermeyen ikinci bir CUSUM'un son kez sıfır olduğu
+  andan kestirilir. Bu andan 1 s önceki kayda dönülür ve o zamandan beri gelen IMU
+  ve altimetre ölçümleriyle yeniden hesaplanır. Sonrası yalnızca IMU + altimetre
+  ile ölü hesaptır.
+- *Altimetre / GNSS hakemliği:* Sürüklenmenin dikey bileşeni filtreyi kaydırır.
+  Altimetre 300 m altında devreye girdiğinde filtreyle çelişir ve doğru sensör
+  dışlanırdı. Altimetre dışlanmadan önce 5–30 s önceki kayıtlardan yalnızca IMU
+  ile irtifa yeniden hesaplanır. Altimetre bu ölü hesapla uyumlu **ve** GNSS
+  destekli kestirim ölü hesapla çelişiyorsa (NIS > 9) suçlu GNSS'tir. İkinci koşul
+  olmadan, belirsizliği büyük bir ölü hesap gerçek altimetre arızalarını da
+  "uyumlu" buluyordu (bkz. 5. bölüm, ders 14).
 
 ## 4. Sonuçlar
 
@@ -398,6 +429,43 @@ Gecikme arıza başlangıcından ilk alarma kadardır; altimetrede altimetrenin 
 - PID'de altimetre arızasında FDIR 26 senaryoyu düzeltmiş, 6'sını bozmuştur;
   toplam başarı arızasız düzeydedir (%87). Bozulan senaryolar sapmalı
   altimetreyle tesadüfen başarılı olan senaryolardır.
+- Yedek IMU oylaması ve altimetre hakemliği eklendikten sonra bu tablolar
+  yeniden üretilmiş ve birebir aynı çıkmıştır. Yani bu iki ekleme mevcut
+  arızalarda ve yanlış alarmlarda hiçbir şeyi değiştirmemiştir.
+
+**4.10 Yavaş kayan GNSS sahte sinyali** (G-FOLD + rüzgâr kestirimi, sürüklenme
+hızı başına aynı 50 senaryo; `python drift_analysis.py`, ayrıntılar
+[suruklenme.md](suruklenme.md)):
+
+| Sürüklenme (m/s) | FDIR yok | FDIR, tek IMU | FDIR, yedek IMU | Düzelen / bozulan¹ | p |
+|---|---|---|---|---|---|
+| 0 (arızasız) | %98 | %98 | %98 | 0 / 0 | 1.00 |
+| 0.25 | %98 | %98 | %98 | 0 / 0 | 1.00 |
+| 0.5 | %80 | %66 | %90 | 6 / 1 | 0.13 |
+| 1 | %34 | %12 | **%90** | 29 / 1 | < 0.001 |
+| 2 | %12 | %0 | **%90** | 40 / 1 | < 0.001 |
+| 4 | %10 | %0 | **%90** | 41 / 1 | < 0.001 |
+
+¹ Yedek IMU'lu FDIR, FDIR yok'a göre.
+
+![Yavaş kayan GNSS sahte sinyali](suruklenme.png)
+
+- **Tek IMU'lu FDIR durumu kötüleştirir.** Sürüklenmeyi yakalar (1 m/s'de
+  50/50, medyan 3.4 s), ama tüm alarmlarda ivmeölçeri suçlar. Ardından sapmayı
+  GNSS'e göre "yeniden öğrenir" ve sahte sinyali daha hızlı izler. 1 m/s'de
+  başarı FDIR yokken %34, tek IMU'lu FDIR ile %12'dir; temas anındaki kestirim
+  hatası 12.7 m'den 18.5 m'ye çıkar. Bazı senaryolarda doğru çalışan altimetreyi
+  de dışlar.
+- **Yedek IMU ile** suçlu sensör %90–100 oranında GNSS olarak bulunur. Temas
+  anındaki medyan kestirim hatası 0.5–4 m/s aralığında 1.0–1.4 m'dir.
+- **Fark edilemeyen sürüklenme zararsızdır.** 0.25 m/s'de senaryoların %40'ında
+  alarm yoktur, ama kestirim hatası ~3 m'de kalır ve başarı arızasız düzeydedir
+  (%98). 0.5 m/s'deki iyileşme (%80 → %90) anlamlı değildir (p = 0.13).
+- **Kalan %10 başarısızlığın sınırı ölü hesaptır.** Sahte sinyal uçuşun başında
+  (t ≈ 5–7 s) başladığında GNSS doğru biçimde erken dışlanır. Ama inişe ~30 s
+  yalnızca IMU ile kalınır ve yatay hata 10–20 m'ye çıkar. Bu, IMU kalitesinin
+  sınırıdır; GNSS'ten bağımsız bir yatay referans (ör. görsel/radar platform
+  takibi) gerekir.
 
 ## 5. Mühendislik dersleri
 
@@ -503,6 +571,19 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
     ~3.7 GB). Tek iş parçacığıyla süreç başına ~100 MB'a indi; çözüm tüm paralel
     betiklerin kullandığı ortak bir modüle (`landing/parallel.py`) taşındı.
 
+14. **Gözlemlenemeyen bir arızayı ayırmaya çalışmak, ayırmamaktan kötüdür.** Tek
+    IMU'lu FDIR yavaş kayan GNSS sahte sinyalini tespit etti, ama ivmeölçeri suçladı.
+    Toparlanma olarak da sahte sinyali daha hızlı izledi: FDIR yokken %34 olan
+    başarı %12'ye düştü. Tek IMU ve tek GNSS ile bu iki arıza aynı imzayı verir;
+    eşik ayarı bunu çözemez. Çözüm algoritma değil, sensör mimarisi oldu: yedek
+    IMU ile oylama. İkinci bir ders de hakemlik tasarımından çıktı. "Altimetre IMU
+    ile uyumlu mu?" diye sormak yetmedi, çünkü belirsizliği büyük bir ölü hesap her
+    şeyle "uyumludur". İlk sürüm gerçek altimetre arızalarının neredeyse hepsini
+    GNSS'e yükledi ve G-FOLD'un başarısı %99'dan %6'ya düştü. Suçlamak için
+    çelişki de gerekir: GNSS destekli kestirim ölü hesapla anlamlı biçimde
+    çelişmelidir. Bu hata, mevcut arıza analizinin her değişiklikten sonra
+    yeniden çalıştırılıp eski sonuçlarla karşılaştırılmasıyla yakalandı.
+
 ## 6. Sınırlamalar
 
 - Aerodinamik model basittir (sabit katsayılar, ızgara kanatçık yok).
@@ -510,7 +591,11 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 - 3D saçılım analizinde yeniden planlama süresi, sensör gecikmesi ve aktüatör
   arızaları saptırılmamıştır.
 - FDIR yalnızca 2D'dedir ve her uçuşta tek bir arıza varsayar; aynı anda birden
-  fazla arıza veya yavaş kayan (rampa) GNSS sahte sinyali test edilmemiştir.
+  fazla arıza test edilmemiştir.
+- Yavaş kayan GNSS sahte sinyalinin ayrımı yedek IMU varsayar; iki IMU'nun aynı
+  anda aynı yönde bozulması (ortak neden arızası) yakalanmaz. Sahte sinyal
+  uçuşun başında başlarsa kalan uçuş yalnızca IMU ile ölü hesaptır ve yatay hata
+  10–20 m'ye çıkabilir.
 - İtki kaybı yalnızca tanılanır, telafi edilmez; gimbal takılması gibi aktüatör
   arızaları modellenmemiştir.
 - Rüzgâr kestirimi yalnızca yatay rüzgârı ve sürüklemenin doğrusallaştırılmış
@@ -524,7 +609,9 @@ Bu bölüm, sonuçlardan çok, sonuçlara ulaşırken karşılaşılan sorunlar�
 
 - İtki kaybında yakıt tahminine dayalı iniş kararı (iptal / hedef değiştirme);
   telafi yerine karar, çünkü sınır yakıttır.
-- FDIR'i 3D EKF'ye taşımak; yavaş kayan GNSS sahte sinyali ve çoklu arıza.
+- FDIR'i 3D EKF'ye taşımak; çoklu arıza.
+- GNSS'ten bağımsız yatay referans (görsel / radar platform takibi): sahte sinyal
+  erken başladığında ölü hesap sınırını kaldırır.
 - Kalan başarısızlıklar için yakıt / itki payını hesaba katan iniş kararı
   (ör. yakıt tahminine göre plan süresini kısaltma veya iptal).
 - Çok güçlü esintiler için iniş penceresi / iptal mantığı.

@@ -50,6 +50,15 @@ class FDIRConfig:
     thrust_loss: float = 0.10       # itki kaybı alarmı: η < 1 - bu değer ...
     thrust_sigmas: float = 4.0      # ... ve 1 - η > bu kadar standart sapma ...
     thrust_persist: float = 1.5     # ... bu kadar saniye kesintisiz
+    imu_vote: bool = True           # yedek IMU ile ivmeölçer / GNSS ayrımı
+    imu_tau: float = 0.5            # IMU farkı ortalama zaman sabiti (s)
+    imu_agree: float = 0.15         # IMU'lar bu farkın altında "uyumlu" (m/s²)
+    snap_every: float = 0.5         # geri sarma için durum kaydı aralığı (s)
+    rollback_keep: float = 40.0     # en fazla bu kadar geri sarılabilir (s)
+    rollback_margin: float = 1.0    # kestirilen başlangıçtan bu kadar önceye dön (s)
+    alt_arb_age: tuple = (5.0, 30.0)   # altimetre/GNSS hakemliği: kayıt yaşı aralığı (s)
+    alt_arb_gnss: float = 9.0          # ... GNSS'li kestirim ile ölü hesap farkı (NIS, 3σ)
+    onset_k: float = 0.25           # başlangıç anı için daha hassas CUSUM'un payı
 
 
 @dataclass
@@ -57,6 +66,8 @@ class FaultMonitor:
     cfg: FDIRConfig = field(default_factory=FDIRConfig)
     t: float = 0.0
     gnss_pos_ok: bool = True
+    gnss_vel_ok: bool = True      # False: GNSS tamamen dışlandı (sahte sinyal)
+    cusum_onset: float = 0.0      # son CUSUM alarmının kestirilen başlangıç anı
     alt_ok: bool = True
     events: list = field(default_factory=list)      # (zaman, açıklama)
     first_alt_t: float = None   # altimetrenin ilk ölçüm anı (300 m altı)
@@ -65,6 +76,8 @@ class FaultMonitor:
     _gnss_rej: int = 0
     _alt_rej: int = 0
     _cusum: dict = field(default_factory=lambda: {"x": [0.0, 0.0], "y": [0.0, 0.0]})
+    _onset: dict = field(default_factory=lambda: {"x": [0.0, 0.0], "y": [0.0, 0.0]})
+    _cusum_on: dict = field(default_factory=lambda: {"x": [0.0, 0.0], "y": [0.0, 0.0]})
 
     def _event(self, msg):
         self.events.append((round(self.t, 2), msg))
@@ -109,12 +122,36 @@ class FaultMonitor:
             self._event(f"itki kaybı tespit edildi (verim %{100 * eta:.0f})")
 
     def cusum_vel(self, axis: str, z: float) -> bool:
-        """z: normalize GNSS hız inovasyonu. True: ivmeölçer sapması değişti."""
-        c, k = self._cusum[axis], self.cfg.cusum_k
+        """z: normalize GNSS hız inovasyonu. True: GNSS hızı ile IMU uyuşmuyor —
+        ya ivmeölçer sapması değişti ya da GNSS sürükleniyor. Arızanın kestirilen
+        başlangıcı cusum_onset'e yazılır: daha küçük paylı (daha hassas, alarm
+        vermeyen) ikinci bir CUSUM'un son kez sıfır olduğu an."""
+        c, on, k = self._cusum[axis], self._onset[axis], self.cfg.cusum_k
         c[0] = max(0.0, c[0] + z - k)
         c[1] = max(0.0, c[1] - z - k)
+        co, ko = self._cusum_on[axis], self.cfg.onset_k
+        co[0] = max(0.0, co[0] + z - ko)
+        co[1] = max(0.0, co[1] - z - ko)
+        for i in range(2):
+            if co[i] == 0.0:
+                on[i] = self.t
         if max(c) > self.cfg.cusum_h:
-            self._event(f"ivmeölçer sapması değişti ({axis} ekseni), yeniden öğreniliyor")
-            c[0] = c[1] = 0.0
+            self.cusum_onset = on[0] if c[0] > c[1] else on[1]
+            c[0] = c[1] = co[0] = co[1] = 0.0
             return True
         return False
+
+    def accel_fault(self, axis: str):
+        self._event(f"ivmeölçer sapması değişti ({axis} ekseni), yeniden öğreniliyor")
+
+    def gnss_lying(self, back: float, imu_diff: float, why: str = None):
+        self.gnss_pos_ok = self.gnss_vel_ok = False
+        why = why or f"IMU'lar uyumlu, fark {imu_diff:.2f} m/s²"
+        self._event(f"GNSS sürükleniyor, dışlandı ({why}); {back:.1f} s geri sarıldı")
+
+    def alt_restore(self):
+        """Altimetre dışlaması geri alınır (hakemlik suçluyu GNSS buldu)."""
+        self.alt_ok = True
+        self._alt_rej = 0
+        if self.events and self.events[-1][1].startswith("altimetre dışlandı"):
+            self.events.pop()

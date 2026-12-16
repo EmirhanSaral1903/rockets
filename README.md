@@ -21,6 +21,7 @@ Ayrıntılı yöntem ve sonuçlar için: **[Teknik rapor (RAPOR.md)](RAPOR.md)**
 | Rüzgâr kestirimi | 3D güçlü rüzgârda G-FOLD **%85 → %95** (p = 0.013), PID %64 → %81 |
 | Model belirsizliği + GNSS kesintisi (3D) | Etkisi anlamsız (p ≥ 0.38); EKF kesintiyi IMU ile köprülüyor |
 | Arıza toleransı (FDIR) | GNSS sıçraması / ivmeölçer / altimetre arızasında G-FOLD %29 / %58 / %55 → **%99** |
+| Yavaş kayan GNSS sahte sinyali | Tek IMU'lu FDIR yanlış sensörü suçluyor (1 m/s: %34 → **%12**); yedek IMU ile oylama + geri sarma: 1–4 m/s'de **%90** |
 | FDIR güvenilirliği | Sensör arızalarında tespit %100, doğru sensör %100, medyan gecikme 0.2–0.8 s, **yanlış alarm 0** |
 | Öğrenme | G-FOLD'u taklit eden + PPO ile ince ayarlanan ağ: %92 başarı, ~%20 daha az yakıt |
 
@@ -61,6 +62,7 @@ konumunu dışlıyor; roket IMU ve altimetreyle 2.3 m'den iniyor.
     .venv\Scripts\python wind_analysis.py               # rüzgâr kestiriminin etkisi (~20 dk)
     .venv\Scripts\python dispersion3d_analysis.py       # 3D saçılım analizi (paralel, ~8 dk)
     .venv\Scripts\python fault_analysis.py              # arıza toleransı / FDIR (paralel, ~4 dk)
+    .venv\Scripts\python drift_analysis.py               # yavaş kayan GNSS sahte sinyali (paralel, ~5 dk)
     .venv\Scripts\python demo_fault.py                  # FDIR kapalı/açık yan yana GIF
     .venv\Scripts\python hil.py                         # SIL: C++ kontrolcü (g++ gerekir)
     .venv\Scripts\python hil.py --port COM5             # HIL: kontrolcü ESP32'de
@@ -92,6 +94,7 @@ konumunu dışlıyor; roket IMU ve altimetreyle 2.3 m'den iniyor.
 | `landing/dispersion.py` | Saçılım analizi: parametre belirsizliği, GNSS kesintisi, duyarlılık |
 | `wind_analysis.py` | Rüzgâr kestirimi açık/kapalı eşleştirilmiş karşılaştırma |
 | `landing/faults.py`, `landing/fdir.py`, `fault_analysis.py` | Arıza enjeksiyonu, FDIR, arıza analizi |
+| `drift_analysis.py` | Yavaş kayan GNSS sahte sinyali: sürüklenme hızı taraması |
 | `demo_fault.py` | Arızalı iniş demosu (FDIR kapalı / açık, `ariza_demo.gif`) |
 | `landing/parallel.py` | Ortak süreç havuzu (tek iş parçacıklı BLAS; bkz. aşağıdaki not) |
 | `landing/external.py`, `hil.py` | Harici kontrolcü köprüsü (SIL süreci veya ESP32 seri port) |
@@ -299,6 +302,44 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
   başarı arızasız düzeyde (%87); bu senaryolar sapmalı altimetreyle şans eseri
   iniyordu.
 
+### Yavaş kayan GNSS sahte sinyali (sürüklenme hızı başına 50 senaryo, G-FOLD)
+
+Dikkatli bir sahte sinyal konumu sıçratmaz; GNSS konumunu ve hızını tutarlı
+biçimde, 10 s'de yumuşakça artan bir hızla sürükler. NIS kapısına takılmaz.
+`python drift_analysis.py` ile yeniden üretilebilir; ayrıntılar
+[suruklenme.md](suruklenme.md).
+
+| Sürüklenme (m/s) | FDIR yok | FDIR, tek IMU | FDIR, yedek IMU | Düzelen / bozulan (yedek IMU) | p |
+|---|---|---|---|---|---|
+| 0 (arızasız) | %98 | %98 | %98 | 0 / 0 | 1.00 |
+| 0.25 | %98 | %98 | %98 | 0 / 0 | 1.00 |
+| 0.5 | %80 | %66 | %90 | 6 / 1 | 0.13 |
+| 1 | %34 | %12 | **%90** | 29 / 1 | < 0.001 |
+| 2 | %12 | %0 | **%90** | 40 / 1 | < 0.001 |
+| 4 | %10 | %0 | **%90** | 41 / 1 | < 0.001 |
+
+![Yavaş kayan GNSS sahte sinyali](suruklenme.png)
+
+- **Tek IMU'lu FDIR durumu kötüleştiriyor.** Sürüklenmeyi yakalıyor, ama her
+  seferinde ivmeölçeri suçluyor. Sapmayı GNSS'e göre yeniden öğrenince sahte
+  sinyali daha hızlı izliyor. Tek IMU ve tek GNSS ile yavaş bir sahte sinyal ve
+  ivmeölçer arızası aynı imzayı verir; bu bir eşik ayarı sorunu değil,
+  gözlemlenemezlik.
+- **Yedek IMU ile oylama:** İki IMU birbiriyle uyumlu ama GNSS'le uyumsuzsa suçlu
+  GNSS'tir. Filtre, CUSUM'un kestirdiği arıza başlangıcından önceki kayda geri
+  sarılır ve o andan beri yalnızca IMU ile yeniden hesaplanır. Suçlu sensör
+  %90–100 doğru bulunuyor; temas anındaki kestirim hatası ~1.2 m.
+- **Altimetre hakemliği:** Sürüklenmenin dikey bileşeni yüzünden doğru çalışan
+  altimetre dışlanıyordu. Artık altimetre dışlanmadan önce IMU ile ölü hesaba
+  karşı denetleniyor. İlk sürüm gerçek altimetre arızalarını GNSS'e yükledi
+  (G-FOLD %99 → %6). Bu hata, mevcut arıza analizi yeniden çalıştırılıp eski
+  sonuçlarla karşılaştırılınca yakalandı. Düzeltilmiş sürümde önceki arıza
+  tabloları birebir aynı.
+- **Fark edilemeyen sürüklenme zararsız:** 0.25 m/s'de senaryoların %40'ında
+  alarm yok, ama kestirim hatası ~3 m'de kalıyor ve başarı değişmiyor.
+- **Kalan %10'un sınırı ölü hesap:** Sahte sinyal uçuşun başında başlarsa inişe
+  ~30 s yalnızca IMU ile kalınıyor ve yatay hata 10–20 m'ye çıkıyor.
+
 > **Paralel çalıştırma notu.** numpy/scipy'nin OpenBLAS'ı her süreçte çekirdek
 > sayısı kadar iş parçacığı için bellek ayırır (20 çekirdekte süreç başına
 > ~3.7 GB, 18 süreçte ~67 GB). Paralel betikler `landing.parallel.make_pool()`
@@ -306,8 +347,9 @@ Güdüm rüzgâr kestirimli PID ve G-FOLD.
 
 ## Sonraki adımlar
 
-- **FDIR'i 3D'ye taşımak;** yavaş kayan GNSS sahte sinyali (kapıyı aşacak kadar
-  yavaş) ve aynı anda birden fazla arıza.
+- **FDIR'i 3D'ye taşımak** ve aynı anda birden fazla arıza.
+- **GNSS'ten bağımsız yatay referans** (görsel / radar platform takibi): erken
+  başlayan sahte sinyalde ölü hesap sınırını kaldırır.
 - **İtki kaybında iniş kararı:** yakıt tahminine göre iptal ya da hedef değiştirme.
 - **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak.
 - **Fiziksel sınır:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin yanal

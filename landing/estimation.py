@@ -2,6 +2,7 @@
 
 Sensörler (noise=1 için tipik değerler):
     IMU ivmeölçer : 100 Hz, σ = 0.05 m/s², sabit sapma (bias) ~ 0.05 m/s²
+                    (iki bağımsız IMU; ikincisi yalnızca FDIR'de çapraz kontrol için)
     IMU jiroskop  : 100 Hz, σ = 0.1 °/s,   sabit sapma ~ 0.1 °/s
     GNSS          : 10 Hz,  konum σ = 1.5 m, hız σ = 0.1 m/s
     Radar altimetre: 20 Hz, 300 m altında, σ = 0.2 m
@@ -24,6 +25,7 @@ Rüzgâr kestirimi:
     rüzgâr" olarak kestirime girer; güdüm için istenen de zaten budur.
 """
 
+import copy
 import math
 import random
 from dataclasses import dataclass
@@ -35,6 +37,7 @@ from .rocket import G0, RocketParams, RocketState, aero_forces, mass
 class Measurements:
     acc: tuple                 # (ax, ay) özgül kuvvet, dünya ekseninde (yerçekimi hariç)
     gyro: float                # rad/s
+    acc2: tuple = None         # yedek IMU'nun ivmeölçeri
     gnss_pos: tuple = None     # (x, y) — o adımda ölçüm yoksa None
     gnss_vel: tuple = None
     alt: float = None
@@ -46,7 +49,8 @@ class Sensors:
                  gnss_outage: tuple = None, dt: float = 0.01, fault=None):
         """gnss_outage: (başlangıç, bitiş) saniye — bu aralıkta GNSS ölçümü gelmez
         (karıştırma/jamming veya anten sorunu senaryosu).
-        fault: landing.faults.Fault — sensör arızası (gnss_jump, acc_bias, alt_bias)."""
+        fault: landing.faults.Fault — sensör arızası (gnss_jump, gnss_drift, acc_bias
+        [yalnızca ana IMU], alt_bias)."""
         self.n = noise
         self.fault = fault
         self.gnss_outage, self.dt = gnss_outage, dt
@@ -54,6 +58,10 @@ class Sensors:
         g = self.rng.gauss
         self.acc_bias = (g(0, 0.05 * noise), g(0, 0.05 * noise))
         self.gyro_bias = g(0, math.radians(0.1) * noise)
+        # Yedek IMU ayrı bir rastgele akışla: ana akıştan sayı çekmez, böylece
+        # mevcut senaryoların sonuçları değişmez.
+        self.rng2 = random.Random(repr(self.rng.getstate()))
+        self.acc_bias2 = (self.rng2.gauss(0, 0.05 * noise), self.rng2.gauss(0, 0.05 * noise))
         self.k = 0
 
     def read(self, s: RocketState, true_acc: tuple) -> Measurements:
@@ -64,6 +72,9 @@ class Sensors:
                  true_acc[1] + G0 + self.acc_bias[1] + g(0, 0.05 * n)),
             gyro=s.omega + self.gyro_bias + g(0, math.radians(0.1) * n),
         )
+        g2 = self.rng2.gauss
+        m.acc2 = (true_acc[0] + self.acc_bias2[0] + g2(0, 0.05 * n),
+                  true_acc[1] + G0 + self.acc_bias2[1] + g2(0, 0.05 * n))
         t = self.k * self.dt
         outage = self.gnss_outage and self.gnss_outage[0] <= t < self.gnss_outage[1]
         if self.k % 10 == 0 and not outage:
@@ -75,8 +86,11 @@ class Sensors:
             m.alt = s.y + g(0, 0.2 * n)
         f = self.fault
         if f is not None and f.active(t):
-            if f.kind == "gnss_jump" and m.gnss_pos:
-                m.gnss_pos = (m.gnss_pos[0] + f.value[0], m.gnss_pos[1] + f.value[1])
+            off = f.gnss_offset(t)
+            if off is not None and m.gnss_pos:
+                (dx, dy), (dvx, dvy) = off
+                m.gnss_pos = (m.gnss_pos[0] + dx, m.gnss_pos[1] + dy)
+                m.gnss_vel = (m.gnss_vel[0] + dvx, m.gnss_vel[1] + dvy)
             elif f.kind == "acc_bias":
                 m.acc = (m.acc[0] + f.value[0], m.acc[1] + f.value[1])
             elif f.kind == "alt_bias" and m.alt is not None:
@@ -243,15 +257,21 @@ class ThrustKF:
 
 class KalmanEstimator:
     def __init__(self, init: RocketState, noise: float = 1.0,
-                 params: RocketParams = None, fdir: bool = False):
+                 params: RocketParams = None, fdir: bool = False, imu_vote: bool = True):
         """fdir=True: inovasyon testleriyle arıza tespiti ve toparlanma
-        (landing/fdir.py)."""
+        (landing/fdir.py). imu_vote=False: yedek IMU kullanılmaz (tek IMU)."""
         n = max(noise, 1e-3)
         self.n = n
         if fdir:
             from .fdir import FaultMonitor
-            self.fdir = FaultMonitor()
+            from .fdir import FDIRConfig
+            self.fdir = FaultMonitor(FDIRConfig(imu_vote=imu_vote))
             self.thrust = ThrustKF(params or RocketParams())
+            self._hist = []      # (dt, acc, alt) — geri sarma için
+            self._snaps = []     # (zaman, geçmiş indeksi, kx, ky)
+            self._imu_d = [0.0, 0.0]      # iki IMU farkının hızlı ortalaması
+            self._imu_d0 = [0.0, 0.0]     # başlangıçtaki fark (sapma farkı)
+            self._imu_n = 0
         else:
             self.fdir = self.thrust = None
         self.wind = WindKF(params or RocketParams())
@@ -279,7 +299,9 @@ class KalmanEstimator:
         mon = self.fdir
         if mon is not None:
             mon.t += dt
-        if meas.gnss_pos:
+            self._imu_compare(meas, dt)
+        gnss_ok = mon is None or mon.gnss_vel_ok
+        if meas.gnss_pos and gnss_ok:
             rp, rv = (1.5 * n) ** 2, (0.1 * n) ** 2
             use_pos = True
             if mon is not None:
@@ -294,6 +316,13 @@ class KalmanEstimator:
                 if mon is not None:
                     zn = (z - kf.x[1]) / math.sqrt(kf.P[1][1] + rv)
                     if mon.cusum_vel(axis, zn):
+                        if self._gnss_is_lying():
+                            # İki IMU birbiriyle uyumlu, GNSS onlarla değil → GNSS'i
+                            # dışla, arızanın başından önceye geri sar ve IMU ile
+                            # yeniden hesapla
+                            self._rollback(meas, dt)
+                            break
+                        mon.accel_fault(axis)
                         # Toparlanma: sapmayı yeniden öğren (kovaryans şişirme)
                         kf.P[2][2] = max(kf.P[2][2], mon.cfg.bias_reset_sigma ** 2)
                         kf.P[1][1] += 0.5 ** 2
@@ -302,13 +331,18 @@ class KalmanEstimator:
                         if self.thrust is not None:
                             self.thrust.reset()   # itki kestiriminin girdisi bozuktu
                 kf.correct(z, 1, 0.1 * n)
-        if meas.alt is not None:
-            use_alt = True
+        use_alt = meas.alt is not None
+        if use_alt:
             if mon is not None:
+                was_ok = mon.alt_ok
                 use_alt = mon.check_alt(meas.alt - self.ky.x[0],
                                         self.ky.P[0][0] + (0.2 * n) ** 2)
+                if was_ok and not mon.alt_ok and self._alt_vs_imu(meas, dt):
+                    use_alt = True        # altimetre haklıydı; GNSS dışlandı
             if use_alt:
                 self.ky.correct(meas.alt, 0, 0.2 * n)
+        if mon is not None:
+            self._remember(meas, dt, meas.alt if use_alt else None)
         if meas.att is not None:
             _scalar_correct(self.att, self.Pa, meas.att, 0, math.radians(0.3 * n) ** 2)
 
@@ -326,6 +360,97 @@ class KalmanEstimator:
         return s
 
 
+    # --- GNSS sahte sinyali: yedek IMU ile oylama ve geri sarma -------------------
+
+    def _imu_compare(self, meas, dt):
+        """İki IMU'nun farkını izle. Başlangıçtaki fark iki sapmanın farkıdır."""
+        if meas.acc2 is None:
+            return
+        d = (meas.acc[0] - meas.acc2[0], meas.acc[1] - meas.acc2[1])
+        if self.fdir.t < 2.0:
+            self._imu_n += 1
+            for i in range(2):
+                self._imu_d0[i] += (d[i] - self._imu_d0[i]) / self._imu_n
+                self._imu_d[i] = self._imu_d0[i]
+        else:
+            a = dt / self.fdir.cfg.imu_tau
+            for i in range(2):
+                self._imu_d[i] += a * (d[i] - self._imu_d[i])
+
+    def _imu_disagree(self) -> float:
+        return max(abs(self._imu_d[i] - self._imu_d0[i]) for i in range(2))
+
+    def _gnss_is_lying(self) -> bool:
+        """CUSUM alarmı verdi: GNSS hızı IMU ile uyuşmuyor. Tek IMU ile hangisinin
+        bozuk olduğu ayırt edilemez. İki IMU birbiriyle uyumluysa suçlu GNSS'tir."""
+        cfg = self.fdir.cfg
+        return cfg.imu_vote and self._imu_n > 0 and self._imu_disagree() < cfg.imu_agree
+
+    def _remember(self, meas, dt, alt_used):
+        self._hist.append((dt, meas.acc, alt_used))
+        mon = self.fdir
+        if not self._snaps or mon.t - self._snaps[-1][0] >= mon.cfg.snap_every - 1e-9:
+            self._snaps.append((mon.t, len(self._hist), copy.deepcopy(self.kx),
+                                copy.deepcopy(self.ky)))
+            while mon.t - self._snaps[0][0] > mon.cfg.rollback_keep:
+                self._snaps.pop(0)
+
+    def _replay(self, snap, meas, dt):
+        """Kayıttan bu ana kadar yalnızca IMU (+ altimetre) ile yeniden hesapla."""
+        _, idx, kx, ky = snap
+        kx, ky = copy.deepcopy(kx), copy.deepcopy(ky)
+        for h_dt, acc, alt in self._hist[idx:]:
+            kx.predict(acc[0], 0.0, h_dt)
+            ky.predict(acc[1], G0, h_dt)
+            if alt is not None:
+                ky.correct(alt, 0, 0.2 * self.n)
+        kx.predict(meas.acc[0], 0.0, dt)    # bu adımın tahmini
+        ky.predict(meas.acc[1], G0, dt)
+        return kx, ky
+
+    def _rollback(self, meas, dt, snap=None, why=None):
+        """GNSS'i dışla; arıza başlangıcından önceki kayda dön ve o andan bu yana
+        yalnızca IMU (+ altimetre) ile yeniden hesapla. Kayıt verilmezse CUSUM'un
+        kestirdiği başlangıçtan önceki kayıt kullanılır."""
+        mon = self.fdir
+        if snap is None:
+            onset = mon.cusum_onset - mon.cfg.rollback_margin
+            snap = self._snaps[0]
+            for sn in self._snaps:
+                if sn[0] <= onset:
+                    snap = sn
+        self.kx, self.ky = self._replay(snap, meas, dt)
+        self.wind.P = max(self.wind.P, 5.0 ** 2)
+        mon.gnss_lying(mon.t - snap[0], self._imu_disagree(), why)
+
+    def _alt_vs_imu(self, meas, dt) -> bool:
+        """Altimetre, GNSS destekli kestirimle çelişti ve dışlanmak üzere. Bu, GNSS'in
+        dikeyde yavaşça sürüklenmesinden de olabilir. Eski kayıtlardan yalnızca IMU
+        ile yeniden hesaplanan irtifa altimetreyle uyuşuyorsa suçlu GNSS'tir:
+        altimetre geri alınır, GNSS dışlanır ve geri sarılır."""
+        mon, cfg = self.fdir, self.fdir.cfg
+        if not cfg.imu_vote or not mon.gnss_vel_ok:
+            return False
+        r_alt = (0.2 * self.n) ** 2
+        for snap in reversed(self._snaps):
+            age = mon.t - snap[0]
+            if age < cfg.alt_arb_age[0]:
+                continue
+            if age > cfg.alt_arb_age[1]:
+                break
+            _, ky = self._replay(snap, meas, dt)
+            # Altimetre IMU ile uyumlu VE GNSS destekli kestirim IMU ile çelişiyor.
+            # İkinci koşul olmadan, belirsizliği büyük bir ölü hesap gerçek bir
+            # altimetre arızasını da "uyumlu" bulup GNSS'i suçlayabiliyordu.
+            nis_alt = (meas.alt - ky.x[0]) ** 2 / (ky.P[0][0] + r_alt)
+            nis_gnss = (self.ky.x[0] - ky.x[0]) ** 2 / (ky.P[0][0] + self.ky.P[0][0])
+            if nis_alt < cfg.alt_nis and nis_gnss > cfg.alt_arb_gnss:
+                mon.alt_restore()
+                self._rollback(meas, dt, snap, "altimetre IMU ile uyumlu")
+                return True
+        return False
+
+
 def make_estimator(kind: str, init: RocketState, noise: float,
                    params: RocketParams = None):
     if kind == "perfect":
@@ -336,4 +461,6 @@ def make_estimator(kind: str, init: RocketState, noise: float,
         return KalmanEstimator(init, noise, params)
     if kind == "fdir":
         return KalmanEstimator(init, noise, params, fdir=True)
+    if kind == "fdir_1imu":   # yedek IMU olmadan (karşılaştırma için)
+        return KalmanEstimator(init, noise, params, fdir=True, imu_vote=False)
     raise ValueError(f"bilinmeyen kestirici: {kind}")

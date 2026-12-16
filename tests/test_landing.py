@@ -287,3 +287,33 @@ def test_fdir_thrust_no_false_alarm_under_dispersion():
                  LandingController(P, guidance=GFoldGuidance(P, use_wind=True)),
                  Wind(mean=6.0, rng=random.Random(2)), seed=2, estimator="fdir")
     assert r.log["fdir_events"] == []
+
+
+def test_gnss_drift_fault_ramps_smoothly():
+    from landing.faults import DRIFT_RAMP, Fault
+    f = Fault("gnss_drift", 5.0, (2.0, 0.0))
+    assert f.gnss_offset(4.0) is None
+    (dx, _), (dvx, _) = f.gnss_offset(5.0 + DRIFT_RAMP / 2)
+    assert dvx == pytest.approx(1.0) and dx == pytest.approx(2.0 * DRIFT_RAMP / 8)
+    (dx, _), (dvx, _) = f.gnss_offset(5.0 + DRIFT_RAMP + 3)
+    assert dvx == pytest.approx(2.0) and dx == pytest.approx(2.0 * (DRIFT_RAMP / 2 + 3))
+
+
+def test_fdir_single_imu_blames_accelerometer_for_gnss_drift():
+    """Tek IMU ile tutarlı yavaş sahte sinyal ivmeölçer arızasından ayırt
+    edilemez: FDIR yanlış sensörü suçlar."""
+    from landing.faults import Fault
+    r = _fault_run(Fault("gnss_drift", 10.0, (1.5, 0.0)), "fdir_1imu")
+    msgs = [m for _, m in r.log["fdir_events"]]
+    assert msgs and "ivmeölçer" in msgs[0]
+
+
+def test_fdir_redundant_imu_isolates_gnss_drift():
+    """Yedek IMU ile: iki IMU uyumlu → suçlu GNSS; geri sarılır, iniş başarılı."""
+    from landing.faults import Fault
+    r = _fault_run(Fault("gnss_drift", 10.0, (1.5, 0.0)), "fdir")
+    assert r.success, r.reasons
+    (t, msg), = r.log["fdir_events"]
+    assert "GNSS sürükleniyor" in msg and 10.0 < t < 20.0
+    L = r.log
+    assert abs(L["x_est"][-1] - L["x"][-1]) < 3.0

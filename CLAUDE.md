@@ -37,6 +37,13 @@ Türkçe. Depo: github.com/EmirhanSaral1903/rockets (`main`).
     tekrar deneme. `fault_analysis.py` (~4 dk) → `ariza.*`. Testler: 39.
 16. **Demo + README**: `demo_fault.py` → `ariza_demo.gif` (senaryo 26, GNSS sıçraması, FDIR
     kapalı/açık yan yana). README başta "Öne çıkanlar" tablosu + demo; yöntem ayrıntısı RAPOR'da.
+17. **Yavaş kayan GNSS sahte sinyali**: `Fault("gnss_drift")` (konum + hız tutarlı, 10 s rampa).
+    Tek IMU'lu FDIR ivmeölçeri suçlayıp kötüleştiriyor (1 m/s: %34 → %12). Yedek IMU
+    (`Measurements.acc2`, ayrı rastgele akış) ile oylama + CUSUM başlangıcına geri sarma +
+    altimetre/GNSS hakemliği → 1–4 m/s'de %90. `estimator="fdir"` artık yedek IMU'lu;
+    `"fdir_1imu"` eski davranış. Önceki `ariza.md` birebir aynı kaldı (her FDIR değişikliğinden
+    sonra `fault_analysis.py` çalıştırıp eski `ariza.md` ile diff al). `drift_analysis.py` (~5 dk)
+    → `suruklenme.*`. Kalan %10: erken başlayan sahte sinyalde ölü hesap sınırı. Testler: 42.
 
 ## Dosya yapısı
 
@@ -59,8 +66,8 @@ firmware/           ESP32 (PlatformIO); lib/landing_ctrl = C++ kontrolcü + prot
 sil/                aynı C++ kontrolcünün bilgisayar sürümü
 tests/              pytest
 models/             best_model.zip (BC+PPO), bc_only.zip (BC); diğerleri gitignore'da
-main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, fault_analysis.py, demo_fault.py, hil.py, train_rl.py
-RAPOR.md, README.md, ariza_demo.gif, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*, ariza.*
+main.py, main3d.py, compare.py, dispersion_analysis.py, dispersion3d_analysis.py, wind_analysis.py, fault_analysis.py, drift_analysis.py, demo_fault.py, hil.py, train_rl.py
+RAPOR.md, README.md, ariza_demo.gif, karsilastirma.*, dispersiyon*.* (2D), dispersiyon3d.*, ruzgar*.*, ariza.*, suruklenme.*
 ```
 
 ## Çalışma notları
@@ -81,6 +88,6 @@ Donanım (ESP32 HIL) adımı **kapsam dışı**: yalnızca PC üzerinde yazılı
 `firmware/` ve SIL olduğu gibi kalır; gerçek kart testi planlanmıyor.
 
 Rüzgâr kestirimi (2D + 3D) ve 3D EKF tamamlandı. Öneriler:
-1. FDIR'i 3D'ye taşımak; yavaş kayan GNSS sahte sinyali, çoklu arıza.
+1. FDIR'i 3D'ye taşımak; çoklu arıza. GNSS'ten bağımsız yatay referans (görsel/radar).
 2. İtki kaybında yakıt tahminine dayalı iniş kararı (iptal / hedef değiştirme).
 3. Rüzgârı 3D EKF durumuna katmak (birleşik filtre).
