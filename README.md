@@ -354,3 +354,7 @@ biçimde, 10 s'de yumuşakça artan bir hızla sürükler. NIS kapısına takıl
 - **Birleşik filtre:** rüzgârı ayrı filtre yerine 3D EKF'nin durumuna katmak.
 - **Fiziksel sınır:** çok güçlü esintilerde (>15 m/s) en az gazdaki itkinin yanal
   kuvveti rüzgâra yetmiyor; rüzgâra göre iniş penceresi değerlendirilebilir.
+
+## Lisans
+
+Kod [MIT](LICENSE) lisansıyla dağıtılır. Üçüncü taraf veri, görsel ve kütüphaneler kendi lisanslarına tabidir.
